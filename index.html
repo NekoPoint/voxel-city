@@ -2827,9 +2827,11 @@ function settleCar(car, dt) {
   car.vy = car.vy || 0;
   const g = surfaceAt(p.x, p.z, car.y);
   let slope = 0;
-  // за городом — холмы: машина прижимается к склону, а не подпрыгивает на каждом спуске
   const hills = Math.abs(p.x) > 120 || Math.abs(p.z) > 120;
-  if (car.air ? car.y <= g : car.y <= g + 0.12 + Math.abs(car.speed) * dt * (hills ? 1.4 : 0.55)) {
+  // где машина оказалась бы по инерции: если земля ушла ниже, колёса отрываются и она летит
+  const up = Math.min(car.vy, Math.abs(car.speed) * 0.75);
+  const free = car.y + up * dt - 11 * dt * dt;
+  if (car.air ? car.y <= g : g >= free - 0.035 - Math.abs(car.speed) * dt * 0.04) {
     if (car.air && car.vy < -9) {
       sound.playCrash();
       if (window.__shake) window.__shake(0.12);
@@ -2847,7 +2849,7 @@ function settleCar(car, dt) {
   } else {
     if (!car.air) {
       car.air = true;
-      car.vy = Math.max(0, car.vy);
+      car.vy = up;
     }
     car.vy -= 22 * dt;
     car.y = Math.max(0, car.y + car.vy * dt);
@@ -4918,9 +4920,9 @@ window.addEventListener('load', () => {
       const cy = car.y || 0,
         bike = car.vtype === 'bike';
       if (
-        Math.abs(lx) < (bike ? 0.2 : 1.2) + r &&
-        Math.abs(lz) < (bike ? 0.9 : 2.25) + r &&
-        feet < cy + (bike ? 1 : 1.9) &&
+        Math.abs(lx) < (bike ? 0.2 : 1.5) + r &&
+        Math.abs(lz) < (bike ? 0.9 : 2.8) + r &&
+        feet < cy + (bike ? 1 : 2.1) &&
         head > cy + 0.25
       )
         return true;
@@ -6511,8 +6513,8 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
   // ================= СЕТКА РЕЛЬЕФА =================
   const COL = [
     [
-      [0.25, 0.43, 0.17],
-      [0.4, 0.56, 0.22],
+      [0.19, 0.35, 0.13],
+      [0.29, 0.44, 0.17],
       [0.45, 0.42, 0.3],
     ],
     [
@@ -6521,8 +6523,8 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
       [0.5, 0.27, 0.17],
     ],
     [
-      [0.2, 0.42, 0.17],
-      [0.25, 0.47, 0.19],
+      [0.16, 0.34, 0.13],
+      [0.2, 0.38, 0.15],
       [0.36, 0.34, 0.26],
     ],
     [
@@ -6531,8 +6533,37 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
       [0.34, 0.37, 0.42],
     ],
   ];
+  // земля за городом в ту же клетку, что и городские газоны: кубики по полметра, швы и ступеньки на склонах
+  const blocky = (sh, strength) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBlk;\nvarying float vFlat;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlk = (modelMatrix * vec4(position, 1.0)).xyz;\nvFlat = normalize(normal).y;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vBlk;
+        varying float vFlat;
+        float blkHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float fade = 1.0 - smoothstep(45.0, 130.0, distance(vBlk.xz, cameraPosition.xz));
+          vec2 cell = floor(vBlk.xz), f = fract(vBlk.xz);
+          float k = (blkHash(floor(vBlk.xz * 2.0)) - 0.5) * 0.3 * fade;
+          k += (blkHash(cell) - 0.5) * 0.2 + (mod(cell.x + cell.y, 2.0) - 0.5) * 0.17 * fade;
+          k -= (step(f.x, 0.045) + step(f.y, 0.045)) * 0.07 * fade;
+          float steep = 1.0 - smoothstep(0.96, 0.995, vFlat);
+          k -= steep * step(fract(vBlk.y * 1.25), 0.16) * 0.22;
+          diffuseColor.rgb *= 1.0 + k * ${strength};
+        }`,
+      );
+  };
   const landMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   landMat.onBeforeCompile = sh => {
+    blocky(sh, '1.0');
     sh.uniforms.uSnow = snowUniform;
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uSnow;')
@@ -6683,11 +6714,13 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     const m = new THREE.Mesh(
       g,
       new THREE.MeshLambertMaterial({
+        // та же клетка, но мягче: асфальт, а не грядка
         vertexColors: true,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
+        onBeforeCompile: sh => blocky(sh, '0.8'),
       }),
     );
     m.receiveShadow = true;
@@ -6697,12 +6730,91 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
   }
 
   // ================= ДЕРЕВЬЯ, КАМНИ, СТОЛБЫ =================
-  const shape = L => {
+  // большой брусок кроны или камня превращается в горку кубиков с неровным краем
+  const crumbs = (w, h, d, c, seed) => {
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const step = Math.max(0.55, Math.min(w, d) / 4.5),
+      nx = Math.max(2, Math.round(w / step)),
+      ny = Math.max(2, Math.round(h / step)),
+      nz = Math.max(2, Math.round(d / step)),
+      cw = w / nx,
+      ch = h / ny,
+      cd = d / nz,
+      full = new Set(),
+      key = (i, j, k) => i + ',' + j + ',' + k;
+    for (let i = -1; i <= nx; i++)
+      for (let j = 0; j <= ny; j++)
+        for (let k = -1; k <= nz; k++) {
+          const out = (i < 0 || i >= nx) + (j >= ny) + (k < 0 || k >= nz),
+            edge = (i === 0 || i === nx - 1) + (j === 0 || j === ny - 1) + (k === 0 || k === nz - 1);
+          if (out ? out === 1 && rnd() < 0.16 : !(edge >= 2 && rnd() < (edge === 3 ? 0.8 : 0.3))) full.add(key(i, j, k));
+        }
+    const P = [],
+      N = [],
+      C = [],
+      I = [],
+      base = new THREE.Color(c);
+    full.forEach(id => {
+      const [i, j, k] = id.split(',').map(Number),
+        x = (i + 0.5) * cw - w / 2,
+        y = (j + 0.5) * ch,
+        z = (k + 0.5) * cd - d / 2,
+        light = 0.86 + rnd() * 0.28;
+      [
+        [1, 0, 0, 0.92],
+        [-1, 0, 0, 0.9],
+        [0, 1, 0, 1.14],
+        [0, -1, 0, 0.7],
+        [0, 0, 1, 1],
+        [0, 0, -1, 0.96],
+      ].forEach(([a, b, e, sh]) => {
+        if (full.has(key(i + a, j + b, k + e))) return; // грань внутри кроны не видна
+        const u = [b, e, a],
+          v = [e, a, b],
+          n = P.length / 3;
+        [
+          [-1, -1],
+          [1, -1],
+          [1, 1],
+          [-1, 1],
+        ].forEach(([s, t]) => {
+          P.push(
+            x + ((a + u[0] * s + v[0] * t) * cw) / 2,
+            y + ((b + u[1] * s + v[1] * t) * ch) / 2,
+            z + ((e + u[2] * s + v[2] * t) * cd) / 2,
+          );
+          N.push(a, b, e);
+          C.push(base.r * light * sh, base.g * light * sh, base.b * light * sh);
+        });
+        // у граней «в минус» обход обратный, иначе половина сторон не рисуется
+        if (a + b + e > 0) I.push(n, n + 2, n + 1, n, n + 3, n + 2);
+        else I.push(n, n + 1, n + 2, n, n + 2, n + 3);
+      });
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.setIndex(I);
+    return g;
+  };
+  const shape = (L, natural) => {
     const P = [],
       NN = [],
       C = [],
       I = [];
-    L.forEach(([w, h, d, x, y, z, c, ry]) => {
+    L.forEach(([w, h, d, x, y, z, c, ry], part) => {
+      if (natural && !Q.lite && w >= 0.9 && d >= 0.9 && h >= 0.45) {
+        const g = crumbs(w, h, d, c, part * 7919 + Math.round(w * 100 + h * 10));
+        if (ry) g.rotateY(ry);
+        g.translate(x, y, z);
+        const k = P.length / 3;
+        P.push(...g.attributes.position.array);
+        NN.push(...g.attributes.normal.array);
+        C.push(...g.attributes.color.array);
+        I.push(...[...g.index.array].map(v => v + k));
+        return;
+      }
       const g = new THREE.BoxGeometry(w, h, d);
       if (ry) g.rotateY(ry);
       g.translate(x, y + h / 2, z);
@@ -6732,6 +6844,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     [0.45, 0.8, 0.45, 0, 5.9, 0, c],
   ];
   // [модель, максимум на экране, радиус ствола, прочность: 0 проезжаем, 1 ломается, 2 стоит насмерть, цвет щепок]
+  const NATURAL = new Set(['pine', 'snowpine', 'oak', 'birch', 'rock', 'redrock', 'bush', 'bloom', 'snowbush', 'dry', 'hay']);
   const KIND = {
     pine: [pine(0x23592c, 0x2c6b35, 0x3a7d42), 900, 0.4, 1, 0x2c6b35],
     snowpine: [pine(0xdfe9ee, 0x2f5c46, 0xffffff), 500, 0.4, 1, 0xdfe9ee],
@@ -7259,32 +7372,44 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
   }
   const D = new THREE.Object3D(),
     treeMat = new THREE.MeshLambertMaterial({ vertexColors: true }),
-    IM = {};
+    IM = {},
+    FAR = {};
   treeMat.onBeforeCompile = sh => {
     sh.uniforms.uSnow = snowUniform;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vUp;')
-      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvUp = normal.y;');
+      .replace('#include <common>', '#include <common>\nvarying float vUp;\nvarying vec3 vBit;')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvUp = normal.y;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBit = position - normal * 0.01;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uSnow;\nvarying float vUp;')
+      .replace('#include <common>', '#include <common>\nuniform float uSnow;\nvarying float vUp;\nvarying vec3 vBit;')
       .replace(
         '#include <color_fragment>',
-        '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.92, .95, .97), uSnow * step(.5, vUp));',
+        // кора и крона в мелкую крапинку, чтобы большие грани не были гладкими
+        '#include <color_fragment>\ndiffuseColor.rgb *= 0.87 + 0.26 * fract(sin(dot(floor(vBit * 4.0), vec3(41.3, 289.1, 97.7))) * 43758.5);\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.92, .95, .97), uSnow * step(.5, vUp));',
       );
   };
   Object.entries(KIND).forEach(([k, d]) => {
-    const m = new THREE.InstancedMesh(shape(d[0]), treeMat, d[1]);
+    const m = new THREE.InstancedMesh(shape(d[0], NATURAL.has(k)), treeMat, d[1]);
     m.count = 0;
     m.frustumCulled = false;
     m.castShadow = !Q.lite;
     scene.add(m);
     IM[k] = m;
+    if (NATURAL.has(k) && !Q.lite) {
+      const far = new THREE.InstancedMesh(shape(d[0]), treeMat, d[1]);
+      far.count = 0;
+      far.frustumCulled = false;
+      scene.add(far);
+      FAR[k] = far;
+    }
   });
   let last = V(1e9, 0, 0),
     lastYaw = 9,
     dirty = 1;
   const DIRV = V(0, 0, 0);
+  const NEAR = 38;
   // рисуем только деревья рядом и в секторе обзора
+  CITY.treeModel = k => IM[k];
   window.__trees = function (force) {
     const c = camera.position;
     camera.getWorldDirection(DIRV);
@@ -7300,6 +7425,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     lastYaw = yaw;
     dirty = 0;
     for (const k in IM) IM[k].count = 0;
+    for (const k in FAR) FAR[k].count = 0;
     const far = Math.min(Math.max(Math.abs(c.x), Math.abs(c.z)) < 100 ? 165 : 230, Q.far * (Q.lite ? 0.75 : 0.9)),
       n = Math.ceil(far / S16),
       cx = Math.floor(c.x / S16),
@@ -7334,7 +7460,8 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     for (const [, a] of list)
       for (const p of a) {
         if (p.dead) continue;
-        const m = IM[p.k];
+        const near = !FAR[p.k] || (p.x - c.x) ** 2 + (p.z - c.z) ** 2 < NEAR * NEAR,
+          m = near ? IM[p.k] : FAR[p.k];
         if (m.count >= KIND[p.k][1]) continue;
         D.position.set(p.x, p.y, p.z);
         D.rotation.set(0, p.r, 0);
@@ -7343,6 +7470,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
         m.setMatrixAt(m.count++, D.matrix);
       }
     for (const k in IM) IM[k].instanceMatrix.needsUpdate = true;
+    for (const k in FAR) FAR[k].instanceMatrix.needsUpdate = true;
   };
   CITY.propsNear = (x, z, r, f) => {
     const n = Math.ceil(r / S16),
@@ -8194,7 +8322,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     auto = true,
     scanT = 0,
     sortT = 0;
-  const DAY_LEN = 240; // секунд на полные сутки
+  const DAY_LEN = 1440; // секунд на полные сутки: 24 минуты, игровой час идёт минуту
   const GT = (window.GAME_TIME = {
     // часы одни на всю игру: сон, сохранение и сеть переводят их через это поле
     get t() {
@@ -9447,10 +9575,10 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
           rz = z - p.z,
           f = rx * fx + rz * fz,
           l = -rx * fz + rz * fx;
-        if (f > 0 && f < 18 && Math.abs(l) < 2.3) vm = Math.min(vm, Math.sqrt(14 * Math.max(0, f - len - 1)));
+        if (f > 0 && f < 18 && Math.abs(l) < 2.9) vm = Math.min(vm, Math.sqrt(14 * Math.max(0, f - len - 1)));
       };
-      if (!(c.blind > 0)) tc.forEach(o => o !== c && chk(o.mesh.position.x, o.mesh.position.z, 4.6));
-      cars.forEach(o => chk(o.mesh.position.x, o.mesh.position.z, 4.6));
+      if (!(c.blind > 0)) tc.forEach(o => o !== c && chk(o.mesh.position.x, o.mesh.position.z, 5.7));
+      cars.forEach(o => chk(o.mesh.position.x, o.mesh.position.z, 5.7));
       if (!player.drivingCar) chk(player.pos.x, player.pos.z, 2.4);
     }
     const lw = s !== 0 && dist > -0.3 && dist < 45;
@@ -9489,7 +9617,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
         dz = pos.z - c.mesh.position.z,
         lx = dx * Math.cos(q) - dz * Math.sin(q),
         lz = dx * Math.sin(q) + dz * Math.cos(q);
-      if (Math.abs(lx) < 1.2 + r && Math.abs(lz) < 2.25 + r && feet < 1.9 && head > 0.25) return true;
+      if (Math.abs(lx) < 1.5 + r && Math.abs(lz) < 2.8 + r && feet < 2.1 && head > 0.25) return true;
     }
     return false;
   };
@@ -11421,7 +11549,9 @@ setTimeout(function(){$('#boot').remove()},1500);
     const v = Math.abs(dr.speed);
     const freq = dr.phys ? 38 + dr.rpm * 105 : dr.vtype === 'bike' ? 62 + v * 7 + (dr.air ? 70 : 0) : 34 + v * 5;
     const vol = dr.phys ? 0.05 + dr.throttle * 0.07 : 0.06 + Math.min(0.07, v * 0.003);
-    window.__engine(c, freq, vol);
+    // голос мотора по кузову: у дорогих машин он записан в style, у остальных в variant
+    const kind = dr.vtype === 'bike' || dr.vtype === 'tank' ? dr.vtype : dr.style || dr.variant;
+    window.__engine(c, freq, vol, kind);
   }
   const SC = [0, 3, 5, 7, 10, 12, 15, 17],
     hz = s => 220 * Math.pow(2, s / 12);
@@ -11550,7 +11680,7 @@ setTimeout(function(){$('#boot').remove()},1500);
           dz = p.z - dr.mesh.position.z,
           lx = dx * c - dz * s,
           lz = dx * s + dz * c;
-        if (!p.home && Math.abs(lx) < 1.5 && Math.abs(lz) < 2.7) {
+        if (!p.home && Math.abs(lx) < 1.75 && Math.abs(lz) < 3.1) {
           window.__hitInfo = {
             t: performance.now(),
             kind: 'car',
@@ -13034,7 +13164,7 @@ setTimeout(function(){$('#boot').remove()},1500);
         lx = dx * Math.cos(a) - dz * Math.sin(a),
         lz = dx * Math.sin(a) + dz * Math.cos(a);
       const bike = c.wheels && c.wheels.length === 3;
-      if (Math.abs(lx) < (bike ? 0.4 : 1.2) + RP && Math.abs(lz) < (bike ? 1.2 : 2.3) + RP) return true;
+      if (Math.abs(lx) < (bike ? 0.4 : 1.5) + RP && Math.abs(lz) < (bike ? 1.2 : 2.8) + RP) return true;
     }
     return false;
   }
@@ -18085,8 +18215,8 @@ setTimeout(function(){$('#boot').remove()},1500);
 
   // ---------- препятствия ----------
   const PROBE = [];
-  for (const x of [-1.08, -0.54, 0, 0.54, 1.08]) for (const z of [-2.25, 2.25]) PROBE.push([x, z]);
-  for (const z of [-1.1, 0, 1.1]) for (const x of [-1.1, 1.1]) PROBE.push([x, z]);
+  for (const x of [-1.4, -0.7, 0, 0.7, 1.4]) for (const z of [-2.65, 2.65]) PROBE.push([x, z]);
+  for (const z of [-1.35, 0, 1.35]) for (const x of [-1.42, 1.42]) PROBE.push([x, z]);
   function hits(c, x, z, rot) {
     const s = Math.sin(rot),
       q = Math.cos(rot),
@@ -18227,15 +18357,15 @@ setTimeout(function(){$('#boot').remove()},1500);
       const q = o.mesh.position,
         dx = p.x - q.x,
         dz = p.z - q.z;
-      if (dx * dx + dz * dz > 32 || Math.abs((c.y || 0) - (o.y || 0)) > 1.5) continue;
+      if (dx * dx + dz * dz > 46 || Math.abs((c.y || 0) - (o.y || 0)) > 1.5) continue;
       let best = null;
-      for (const a of [-1.15, 1.15])
-        for (const b of o.vtype === 'bike' ? [0] : [-1.15, 1.15]) {
+      for (const a of [-1.35, 1.35])
+        for (const b of o.vtype === 'bike' ? [0] : [-1.35, 1.35]) {
           const ax = p.x + Math.sin(r0) * a,
             az = p.z + Math.cos(r0) * a,
             bx = q.x + Math.sin(o.mesh.rotation.y) * b,
             bz = q.z + Math.cos(o.mesh.rotation.y) * b;
-          const R = o.vtype === 'bike' ? 1.6 : 2.25,
+          const R = o.vtype === 'bike' ? 1.85 : 2.75,
             d = Math.hypot(ax - bx, az - bz);
           if (d < R && (!best || R - d > best.k))
             best = { k: R - d, nx: (ax - bx) / (d || 1), nz: (az - bz) / (d || 1), a, b };
@@ -23957,6 +24087,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       mood: 'смеётся',
     },
   };
+  window.__npcTraits = TRAIT;
   function persona(p) {
     if (p.per) return p.per;
     const L = p.look || {},
@@ -24127,9 +24258,24 @@ setTimeout(function(){$('#boot').remove()},1500);
     const e = p.per,
       T = TRAIT[e.trait],
       back = t => show(t, menu(p)),
-      O = [];
-    O.push(['Расскажи о себе', () => back(pick(T.self).replace('{job}', e.job))]);
-    O.push(['Что слышно в городе?', () => back(news())]);
+      O = [],
+      C = window.__npcChat;
+    // «Поболтать»: вопросы по профессии, личные темы и мелкие забавы
+    function chat(text) {
+      const ctx = { p, e, back: chat, show, close };
+      show(
+        text,
+        [
+          ['Расскажи о себе', () => chat(pick(T.self).replace('{job}', e.job))],
+          ['Что слышно в городе?', () => chat(news())],
+          ...C.topics(ctx),
+        ]
+          .slice(0, 8)
+          .concat([['Назад', () => back('Ещё что-то?')]]),
+      );
+    }
+    O.push(['💬 Поболтать', () => chat(pick(['Ну давай, спрашивай.', 'Только быстро. Хотя я никуда не тороплюсь.', 'О, разговоры! Обожаю.']))]);
+    O.push(...C.act({ p, e, back, show, close }));
     if (p.inj && Object.values(p.inj).some(v => v > 0.5) && G.items.medkit)
       O.push([
         'Подлатать тебя аптечкой',
@@ -24423,6 +24569,10 @@ setTimeout(function(){$('#boot').remove()},1500);
     const role = ROLE[R.type];
     R.folk = 1;
     if (!role) return;
+    // в домах, которые продаются (и тем более в купленных), никто посторонний не живёт
+    const mx = (R.x0 + R.x1) / 2,
+      mz = (R.z0 + R.z1) / 2;
+    if (CITY.places.some(q => q.home && mx > q.x0 - 1 && mx < q.x1 + 1 && mz > q.z0 - 1 && mz < q.z1 + 1)) return;
     let s = 0;
     for (const c of window.CITY.seed + ':' + i) s = (s * 31 + c.charCodeAt(0)) >>> 0;
     const roll = s % 100;
@@ -26357,7 +26507,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
   document.body.insertAdjacentHTML(
     'beforeend',
-    '<div id="wmap" class="hidden"><canvas width="1000" height="1000"></canvas><p>Клик: поставить метку. Колесо: масштаб. <b>M</b>: закрыть</p></div><div id="way" class="hidden"></div>',
+    '<div id="wmap" class="hidden"><canvas width="1000" height="1000"></canvas><p>Клик: метка. Колесо: приблизить. Тяни мышью: двигать. <b>M</b>: закрыть</p></div><div id="way" class="hidden"></div>',
   );
   const W = (window.__world = { out: false, spots: [] });
   const isOut = (x, z) => Math.max(Math.abs(x), Math.abs(z)) > 132;
@@ -26417,8 +26567,8 @@ setTimeout(function(){$('#boot').remove()},1500);
         lz = dx * s + dz * t,
         lx = dx * t - dz * s,
         r = k[2] * q.s,
-        hw = bike ? 0.35 : 1.15,
-        hl = bike ? 0.95 : 2.3;
+        hw = bike ? 0.35 : 1.45,
+        hl = bike ? 0.95 : 2.8;
       if (Math.abs(lx) > hw + r || Math.abs(lz) > hl + r) return;
       const vx = bike || tank ? s * c.speed : c.vx,
         vz = bike || tank ? t * c.speed : c.vz;
@@ -27290,10 +27440,15 @@ setTimeout(function(){$('#boot').remove()},1500);
   let vx = 0,
     vz = 0;
   W.icons = []; // [x, z, значок, подпись, цвет] — добавляют банды, события и дома
+  // середина карты не уезжает за край мира
+  function fit() {
+    const m = 1024 - 1024 / zoom;
+    vx = cl(vx, -m, m);
+    vz = cl(vz, -m, m);
+  }
   function drawBig() {
     const k = 1000 / (2048 / zoom);
-    vx = cl(zoom > 1 ? player.pos.x : 0, -1024 + 1024 / zoom, 1024 - 1024 / zoom);
-    vz = cl(zoom > 1 ? player.pos.z : 0, -1024 + 1024 / zoom, 1024 - 1024 / zoom);
+    fit();
     const X = x => 500 + (x - vx) * k,
       Z = z => 500 + (z - vz) * k;
     bx.setTransform(1, 0, 0, 1, 0, 0);
@@ -27359,6 +27514,11 @@ setTimeout(function(){$('#boot').remove()},1500);
         if (c === 'KeyM' || c === 'Escape') toggleMap(false);
       };
       W.onOpen.forEach(f => f());
+      // открываем там, где стоит игрок; дальше карту можно таскать куда угодно
+      vx = player.pos.x;
+      vz = player.pos.z;
+      held.clear();
+      moved = 0;
       drawBig();
     } else {
       KS.capture = null;
@@ -27374,7 +27534,56 @@ setTimeout(function(){$('#boot').remove()},1500);
   W.way = () => way;
   W.redraw = drawBig;
   W.onOpen = [];
+  // ---------- таскание и приближение ----------
+  const held = new Map();
+  let moved = 0;
+  big.style.touchAction = 'none';
+  big.style.cursor = 'grab';
+  // точка экрана → координаты холста 1000×1000
+  const spotXY = e => {
+    const r = big.getBoundingClientRect();
+    return [((e.clientX - r.left) / r.width) * 1000, ((e.clientY - r.top) / r.height) * 1000];
+  };
+  // приблизить так, чтобы место под пальцем или мышью осталось на месте
+  function zoomAt(f, sx, sy) {
+    const k = zoom / 2.048,
+      x = (sx - 500) / k + vx,
+      z = (sy - 500) / k + vz;
+    zoom = cl(zoom * f, 1, 8);
+    const q = zoom / 2.048;
+    vx = x - (sx - 500) / q;
+    vz = z - (sy - 500) / q;
+    drawBig();
+  }
+  big.addEventListener('pointerdown', e => {
+    if (!held.size) moved = 0;
+    held.set(e.pointerId, spotXY(e));
+  });
+  window.addEventListener('pointermove', e => {
+    const was = held.get(e.pointerId);
+    if (!was || !open) return;
+    const now = spotXY(e);
+    const other = [...held].find(h => h[0] !== e.pointerId);
+    moved += Math.hypot(now[0] - was[0], now[1] - was[1]);
+    held.set(e.pointerId, now);
+    const k = zoom / 2.048,
+      share = other ? 0.5 : 1;
+    vx -= ((now[0] - was[0]) * share) / k;
+    vz -= ((now[1] - was[1]) * share) / k;
+    fit();
+    if (other) {
+      const o = other[1],
+        a = Math.hypot(was[0] - o[0], was[1] - o[1]),
+        b = Math.hypot(now[0] - o[0], now[1] - o[1]);
+      if (a > 20) return zoomAt(b / a, (now[0] + o[0]) / 2, (now[1] + o[1]) / 2);
+    }
+    drawBig();
+  });
+  const drop = e => held.delete(e.pointerId);
+  window.addEventListener('pointerup', drop);
+  window.addEventListener('pointercancel', drop);
   big.addEventListener('click', e => {
+    if (moved > 12) return; // это было перетаскивание, метку не ставим
     const r = big.getBoundingClientRect(),
       k = 1000 / (2048 / zoom),
       x = (((e.clientX - r.left) / r.width) * 1000 - 500) / k + vx,
@@ -27391,8 +27600,9 @@ setTimeout(function(){$('#boot').remove()},1500);
     'wheel',
     e => {
       e.preventDefault();
-      zoom = cl(zoom * (e.deltaY < 0 ? 2 : 0.5), 1, 8);
-      drawBig();
+      // кнопки «Ближе» и «Дальше» шлют событие без координат — приближаем к середине
+      const [sx, sy] = e.clientX || e.clientY ? spotXY(e) : [500, 500];
+      zoomAt(e.deltaY < 0 ? 1.5 : 1 / 1.5, sx, sy);
     },
     { passive: false },
   );
@@ -28173,6 +28383,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     ['Дача у меня за трассой.', 'И как там?', 'Тишина, грядки, медведь.', 'Медведь?!', 'Шучу. Сосед.'],
     ['Ты на работу?', 'Ага.', 'А почему медленно?', 'Вдруг её снесут, пока дойду.'],
   ];
+  window.__chatter = { TALK, PHONE };
   const extra = () => {
     const w = window.__wx || 0,
       h = window.GAME_TIME.t * 24,
@@ -30465,24 +30676,82 @@ setTimeout(function(){$('#boot').remove()},1500);
       ),
     ),
     soil = geo(mound);
-  const greens = {},
-    green = id =>
-      greens[id] ||
-      (greens[id] = geo(
-        CROP[
-          {
-            v_carrot: 'carrot',
-            v_radish: 'radish',
-            v_tom: 'tom',
-            v_corn: 'corn',
-            v_straw: 'straw',
-            v_pump: 'pump',
-            v_melon: 'melon',
-            v_dragon: 'dragon',
-          }[id]
-        ][0],
-      ));
   const G3 = id => cache[id] || (cache[id] = geo(IT[id][3]));
+
+  // ---------- разнообразие: двух одинаковых растений не бывает ----------
+  // всё считается от места посадки, поэтому после перезагрузки и у друга растения те же самые
+  const LIVING = { veg: 1, flower: 1, bush: 1, tree: 1 };
+  const chance = seed => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const spotSeed = (x, z) => (Math.imul(Math.round(x * 2) | 0, 73856093) ^ Math.imul(Math.round(z * 2) | 0, 19349663)) >>> 0;
+  // как растение вытянулось: номер формы, ширина и высота
+  function variant(id, x, z) {
+    if (!IT[id] || !LIVING[IT[id][1]]) return { n: 0, w: 1, h: 1 };
+    const r = chance(spotSeed(x, z) ^ (id.length * 2654435761));
+    r();
+    const n = Math.floor(r() * 8),
+      size = 0.82 + r() * 0.34;
+    return { n, w: size * (0.9 + r() * 0.2), h: size * (0.82 + r() * 0.42) };
+  }
+  const leafy = c => ((c >> 8) & 255) > ((c >> 16) & 255) * 1.05 && ((c >> 8) & 255) > (c & 255);
+  const woody = c => ((c >> 16) & 255) < 190 && ((c >> 16) & 255) > ((c >> 8) & 255) && ((c >> 8) & 255) > (c & 255);
+  // своя форма: каждый плод со своим размером и спелостью, листья чуть иначе
+  function reshape(parts, n, isFruit) {
+    const r = chance((n + 1) * 2246822519);
+    const groups = [];
+    const out = [];
+    for (const q of parts) {
+      if (!isFruit(q)) {
+        // ствол и стебли стоят где стояли, листва и крона гуляют
+        const round = q[8],
+          f = round ? 0.84 + r() * 0.34 : 1,
+          j = round ? 0.07 : 0;
+        const tint = new THREE.Color(q[6]).offsetHSL((r() - 0.5) * 0.04, 0, (r() - 0.5) * 0.08).getHex();
+        out.push([q[0] * f, q[1] * f, q[2] * f, q[3] + (r() - 0.5) * j, q[4] + (r() - 0.5) * j * 0.6, q[5] + (r() - 0.5) * j, tint, q[7], q[8]]);
+        continue;
+      }
+      // части одного плода (сам плод, хвостик, блик) меняются вместе
+      let g = groups.find(g => Math.hypot(q[3] - g.x, q[5] - g.z) < 0.13 && Math.abs(q[4] - g.y) < 0.42);
+      if (!g) groups.push((g = { x: q[3], y: q[4], z: q[5], list: [] }));
+      g.list.push(q);
+    }
+    groups.forEach((g, i) => {
+      if (groups.length > 2 && i && r() < 0.16) return; // где-то плод не завязался
+      const f = 0.55 + r() * 0.85,
+        hue = (r() - 0.5) * 0.05,
+        light = (r() - 0.5) * 0.14,
+        dx = (r() - 0.5) * 0.05,
+        dy = (r() - 0.5) * 0.06;
+      for (const q of g.list)
+        out.push([
+          q[0] * f,
+          q[1] * f,
+          q[2] * f,
+          g.x + (q[3] - g.x) * f + dx,
+          g.y + (q[4] - g.y) * f + dy,
+          g.z + (q[5] - g.z) * f + dx,
+          new THREE.Color(q[6]).offsetHSL(hue, 0, light).getHex(),
+          q[7],
+          q[8],
+        ]);
+    });
+    return out;
+  }
+  const shapes = {};
+  const CROPKEY = id => id.slice(2);
+  // спелое растение формы n; young — только зелень, пока плодов нет
+  function plantGeo(id, n, young) {
+    const key = id + '/' + n + (young ? 'y' : '');
+    if (shapes[key]) return shapes[key];
+    const T = IT[id];
+    if (!LIVING[T[1]]) return G3(id);
+    let parts;
+    if (T[1] === 'veg') {
+      const [green, fruit] = CROP[CROPKEY(id)],
+        set = new Set(fruit);
+      parts = reshape(young ? green : green.concat(fruit), n, q => set.has(q));
+    } else parts = reshape(T[3], n, q => q[8] && q[0] < 0.4 && !leafy(q[6]) && !woody(q[6]));
+    return (shapes[key] = geo(parts));
+  }
 
   // ================= ДОМА И САДЫ =================
   const HOMES = CITY.places.filter(p => p.home);
@@ -30498,9 +30767,10 @@ setTimeout(function(){$('#boot').remove()},1500);
     const d = e.d,
       T = IT[d.id],
       k = !T[4] ? 3 : d.g >= 1 ? 3 : d.g < 0.12 ? 0 : d.g < 0.3 ? 1 : 2,
-      sc = k === 2 ? 0.35 + d.g * 0.65 : 1;
+      sc = k === 2 ? 0.35 + d.g * 0.65 : 1,
+      V = variant(d.id, d.x, d.z);
     if (e.s === k && e.m) {
-      if (k === 2) e.m.scale.setScalar(sc);
+      if (k === 2) e.m.scale.set(sc * V.w, sc * V.h, sc * V.w);
       return;
     }
     if (e.m) group.remove(e.m);
@@ -30511,13 +30781,13 @@ setTimeout(function(){$('#boot').remove()},1500);
         : k === 1
           ? sprout
           : k === 2 && T[1] === 'veg'
-            ? green(d.id)
+            ? plantGeo(d.id, V.n, true)
             : k === 2 && T[5] && (T[1] === 'tree' || T[1] === 'bush')
-              ? G3(T[1] === 'tree' ? 't_oak' : 'b_green')
-              : G3(d.id),
+              ? plantGeo(T[1] === 'tree' ? 't_oak' : 'b_green', V.n)
+              : plantGeo(d.id, V.n),
       mat,
     ));
-    m.scale.setScalar(sc);
+    m.scale.set(sc * V.w, sc * V.h, sc * V.w);
     m.position.set(d.x, d.y || 0, d.z);
     m.rotation.y = d.r;
     m.castShadow = !Q.lite && T[1] !== 'path';
@@ -30526,7 +30796,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     if (T[4] && T[1] !== 'tree' && k >= 2) {
       const q = new THREE.Mesh(soil, mat);
       q.position.y = -0.01;
-      q.scale.setScalar(1 / sc);
+      q.scale.set(1 / m.scale.x, 1 / m.scale.y, 1 / m.scale.z);
       m.add(q);
     }
   }
@@ -31592,6 +31862,8 @@ setTimeout(function(){$('#boot').remove()},1500);
     }
   });
   W.home = {
+    variant,
+    plantGeo,
     IT,
     geo,
     mat,
@@ -32531,29 +32803,38 @@ setTimeout(function(){$('#boot').remove()},1500);
       for (const z of [p.z0 + 22.6, p.z1 - 0.8]) if (Math.abs(x - p.cx) > 2.5) add('f_wood', x, z);
     const D = new THREE.Object3D(),
       meshes = [];
+    // по нескольку форм на каждый вид, и каждое растение своего размера
+    const forms = window.__Q.lite ? 2 : 4,
+      spots = (W.farmSpot = {});
     for (const id in lists) {
-      const m = new THREE.InstancedMesh(H.geo(H.IT[id][3]), H.mat, lists[id].length);
-      lists[id].forEach(([x, z, r, s], i) => {
-        D.position.set(x, 0.02, z);
-        D.rotation.set(0, r, 0);
-        D.scale.setScalar(s);
-        D.updateMatrix();
-        m.setMatrixAt(i, D.matrix);
+      spots[id] = [];
+      const groups = [];
+      lists[id].forEach((q, i) => (groups[H.variant(id, q[0], q[1]).n % forms] ||= []).push(i));
+      groups.forEach((list, n) => {
+        const m = new THREE.InstancedMesh(H.plantGeo(id, n), H.mat, list.length);
+        list.forEach((at, k) => {
+          const [x, z, r, s] = lists[id][at],
+            V = H.variant(id, x, z);
+          D.position.set(x, 0.02, z);
+          D.rotation.set(0, r, 0);
+          D.scale.set(s * V.w, s * V.h, s * V.w);
+          D.updateMatrix();
+          m.setMatrixAt(k, D.matrix);
+          spots[id][at] = { m, i: k };
+        });
+        m.frustumCulled = false;
+        scene.add(m);
+        meshes.push(m);
+        static_.push(m);
       });
-      m.frustumCulled = false;
-      scene.add(m);
-      meshes.push(m);
-      static_.push(m);
     }
     farmMeshes = meshes;
     farmAt = p;
     W.farm = lists;
     W.farmSolid = [];
-    let n = 0;
     for (const id in lists) {
-      const m = meshes[n++];
       if (/^(v_|fl_|s_)/.test(id)) continue;
-      lists[id].forEach(([x, z, r], i) => W.farmSolid.push({ id, x, z, r, mesh: m, i, g: 1 }));
+      lists[id].forEach(([x, z, r], i) => W.farmSolid.push({ id, x, z, r, mesh: spots[id][i].m, i: spots[id][i].i, g: 1 }));
     }
   }
   let farmMeshes = [],
@@ -33136,7 +33417,8 @@ setTimeout(function(){$('#boot').remove()},1500);
     );
     if (!c) return;
     const L = pick(LUX);
-    dress(c, L[0], L[1], L[2]);
+    // одеваем через общую ручку: там уже новые модели
+    window.__autos.dress(c, L[0], L[1], L[2]);
     c.lux = 1;
     c.cruise = 11;
   });
@@ -33698,16 +33980,12 @@ setTimeout(function(){$('#boot').remove()},1500);
     if (farmRef === W.farm) return farmList;
     farmRef = W.farm;
     farmList = [];
-    const meshes = [];
-    scene.children.forEach(m => {
-      if (m.isInstancedMesh && m.material === H.mat) meshes.push(m);
-    });
     for (const id in W.farm || {}) {
       if (!ripeFarm(id)) continue;
-      const g = H.geo(IT[id][3]).attributes.position.count,
-        L = W.farm[id],
-        m = meshes.find(m => m.count === L.length && m.geometry.attributes.position.count === g);
-      L.forEach(([x, z, r, s], i) => farmList.push({ id, x, z, r, s, i, m, t: 0 }));
+      W.farm[id].forEach(([x, z, r, s], at) => {
+        const spot = W.farmSpot[id][at];
+        farmList.push({ id, x, z, r, s, i: spot.i, m: spot.m, t: 0 });
+      });
     }
     return farmList;
   }
@@ -33716,7 +33994,8 @@ setTimeout(function(){$('#boot').remove()},1500);
       if (!p.m) return;
       D.position.set(p.x, 0.02, p.z);
       D.rotation.set(0, p.r, 0);
-      D.scale.setScalar(p.s * k);
+      const V = H.variant(p.id, p.x, p.z);
+      D.scale.set(p.s * k * V.w, p.s * k * V.h, p.s * k * V.w);
       D.updateMatrix();
       p.m.setMatrixAt(p.i, D.matrix);
       p.m.instanceMatrix.needsUpdate = true;
@@ -36691,6 +36970,20 @@ window.NetTime = (function () {
   }
   onTick('beauty-light', light);
 
+  // краска, стекло и хром отражают «дневное» небо с картинки: ночью и в сумерках это отражение гасим
+  const mirrors = new Set();
+  window.__mirror = m => {
+    if (m.envMap) {
+      if (m.userData.shine === undefined) m.userData.shine = m.envMapIntensity;
+      mirrors.add(m);
+    }
+    return m;
+  };
+  onTick('beauty-mirror', function () {
+    const k = 1 - time.night * 0.93;
+    for (const m of mirrors) m.envMapIntensity = m.userData.shine * k;
+  });
+
   // ---------- отражение неба в окнах ----------
   const glass = voxelMats[1];
   const base = glass.onBeforeCompile;
@@ -36788,21 +37081,26 @@ window.NetTime = (function () {
 <script>
 // Модели всех машин: кузов строится по сечениям, колёса и детали свои.
 (function () {
-  const std = o => new THREE.MeshStandardMaterial(o);
+  // краску запоминаем: ночью отражения неба надо гасить, иначе машины «светятся»
+  const std = o => window.__mirror(new THREE.MeshStandardMaterial(o));
   const env = window.__envMap;
   const M = {
     glass: std({ color: 0x1a2a38, metalness: 0.9, roughness: 0.05, envMap: env, envMapIntensity: 1.25, side: THREE.DoubleSide }),
     black: std({ color: 0x101114, roughness: 0.65, envMap: env, envMapIntensity: 0.25, side: THREE.DoubleSide }),
     tire: std({ color: 0x17181a, roughness: 0.93, envMap: env, envMapIntensity: 0.1 }),
     chrome: std({ color: 0xd9dee5, metalness: 1, roughness: 0.2, envMap: env }),
-    head: std({ color: 0xf4f8ff, emissive: 0xfff0c2, emissiveIntensity: 0.9, roughness: 0.15, envMap: env }),
-    tail: std({ color: 0x8d0b0b, emissive: 0xff1c1c, emissiveIntensity: 0.65, roughness: 0.2, envMap: env }),
-    amber: std({ color: 0xd97706, emissive: 0xf59e0b, emissiveIntensity: 0.45, roughness: 0.25 }),
+    head: std({ color: 0xf4f8ff, emissive: 0xfff0c2, emissiveIntensity: 0.3, roughness: 0.15, envMap: env }),
+    tail: std({ color: 0x8d0b0b, emissive: 0xff1c1c, emissiveIntensity: 0.25, roughness: 0.2, envMap: env }),
+    amber: std({ color: 0xd97706, emissive: 0xf59e0b, emissiveIntensity: 0.2, roughness: 0.25 }),
     plate: std({ color: 0xeef2f7, roughness: 0.5 }),
-    sign: std({ color: 0xfde047, emissive: 0xfacc15, emissiveIntensity: 0.55 }),
+    sign: std({ color: 0xfde047, emissive: 0xfacc15, emissiveIntensity: 0.25 }),
     leather: std({ color: 0x5a2a18, roughness: 0.7 }),
   };
 
+  // общий размер машины относительно чертежа: шире, выше, длиннее
+  const SX = 1.22,
+    SY = 1.25,
+    SZ = 1.15;
   const R = 0.39; // радиус колеса
   const AX = 1.42; // оси от середины
 
@@ -36998,6 +37296,27 @@ window.NetTime = (function () {
     },
   };
   STYLES.taxi = Object.assign({ taxi: 1 }, STYLES.sedan);
+  STYLES.van = {
+    body: [
+      [-2.3, 1.04, 0.56, 1.14, 1.18],
+      [-2.16, 1.13, 0.44, 1.18, 1.22],
+      [-1.42, 1.16, 0.44, 1.18, 1.22],
+      [0.9, 1.14, 0.44, 1.16, 1.2],
+      [1.42, 1.16, 0.44, 1.08, 1.12],
+      [2.14, 1.08, 0.44, 0.92, 0.96],
+      [2.3, 0.94, 0.54, 0.78, 0.84],
+    ],
+    cab: [
+      [-2.27, 1.2, 0.95, 1.04],
+      [-2.18, 2.16, 0.92, 1.06],
+      [0.6, 2.22, 0.93, 1.06],
+      [1.16, 2.14, 0.9, 1.05],
+      [1.82, 1.14, 0.94, 1.03],
+    ],
+    roof: [-2.18, 1.16],
+    pillars: [-1.25, -0.3, 0.6],
+    rails: 1,
+  };
 
   // ---------- построение поверхностей ----------
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -37212,7 +37531,9 @@ window.NetTime = (function () {
     }
     add(cyl(0.07, 0.05, 16).translate(side * 0.155, 0, 0), M.chrome);
     add(cyl(0.03, 0.06, 10).translate(side * 0.165, 0, 0), M.black);
-    return (wheelCache[side] = merge(out));
+    const wheel = merge(out);
+    wheel.forEach(([g]) => g.scale(SX, SY, SY));
+    return (wheelCache[side] = wheel);
   }
 
   // склеить детали с одинаковым материалом в одну сетку
@@ -37358,7 +37679,14 @@ window.NetTime = (function () {
         }
     }
     const roof = S.cab ? Math.max(...S.cab.map(c => c[1])) + 0.06 : 1.36;
-    return (cache[style] = { parts: merge(parts), axle, roof, wheelX: Math.max(...S.body.map(r => r[1])) - 0.155 });
+    const whole = merge(parts);
+    whole.forEach(([g]) => g.scale(SX, SY, SZ));
+    return (cache[style] = {
+      parts: whole,
+      axle: axle * SZ,
+      roof: roof * SY,
+      wheelX: (Math.max(...S.body.map(r => r[1])) - 0.155) * SX,
+    });
   }
 
   const paints = new Map();
@@ -37376,6 +37704,7 @@ window.NetTime = (function () {
     });
     const P = c.paint;
     Object.assign(P, env ? { envMap: env, metalness: 0.5, roughness: 0.24, envMapIntensity: 0.85, side: THREE.DoubleSide } : { side: THREE.DoubleSide });
+    window.__mirror(P);
     P.needsUpdate = true;
     if (roof !== undefined) c.roofCol = roof;
     const car = build(style);
@@ -37393,7 +37722,7 @@ window.NetTime = (function () {
         m.castShadow = mat === M.tire;
         w.add(m);
       }
-      w.position.set(side * car.wheelX, R, Math.sign(w.position.z) * car.axle);
+      w.position.set(side * car.wheelX, R * SY, Math.sign(w.position.z) * car.axle);
     });
     c.roofY = car.roof;
   }
@@ -37412,6 +37741,15 @@ window.NetTime = (function () {
     restyle(c, style, roof);
     c.style = style;
   };
+
+  // фургон собирается отдельно и без краски — переодеваем, как только появится
+  onTick('van-model', function () {
+    for (const c of cars)
+      if (c.variant === 'van' && !c.paint && !c.wreck) {
+        c.paint = std({ color: 0xf59e0b });
+        restyle(c, 'van', 0xfde68a);
+      }
+  });
 
   // мигалки полиции садятся на крышу любой модели
   onTick('car-models', function () {
@@ -37749,7 +38087,9 @@ window.NetTime = (function () {
   const Q = window.__Q;
   const env = window.__envMap;
   const std = (color, metalness = 0.1, roughness = 0.6, extra = {}) =>
-    new THREE.MeshStandardMaterial(Object.assign({ color, metalness, roughness }, env ? { envMap: env, envMapIntensity: metalness > 0.5 ? 0.9 : 0.3 } : {}, extra));
+    window.__mirror(
+  new THREE.MeshStandardMaterial(Object.assign({ color, metalness, roughness }, env ? { envMap: env, envMapIntensity: metalness > 0.5 ? 0.9 : 0.3 } : {}, extra)),
+    );
   const M = {
     steel: std(0xb9c2cc, 0.85, 0.28),
     iron: std(0x4a515c, 0.7, 0.4),
@@ -38354,57 +38694,856 @@ window.NetTime = (function () {
     }
   });
 
-  // ---------- мотор: два тона, басовый подголосок и рык ----------
-  let motor = null;
-  window.__engine = function (c, freq, vol) {
-    if (!motor || motor.c !== c) {
-      if (!vol) return;
-      const out = c.createGain(),
-        low = c.createBiquadFilter(),
-        grit = c.createWaveShaper(),
-        mix = c.createGain();
-      const curve = new Float32Array(256);
-      for (let i = 0; i < 256; i++) curve[i] = Math.tanh((i / 128 - 1) * 2.6);
-      grit.curve = curve;
-      low.type = 'lowpass';
-      low.Q.value = 2.2;
-      out.gain.value = 0;
-      mix.connect(grit);
-      grit.connect(low);
-      low.connect(out);
-      out.connect(c.destination);
-      const voices = [
-        ['sawtooth', 1, 0.5],
-        ['square', 0.5, 0.42],
-        ['sawtooth', 2.01, 0.18],
-      ].map(([type, ratio, level]) => {
-        const o = c.createOscillator(),
-          g = c.createGain();
-        o.type = type;
-        g.gain.value = level;
-        o.connect(g);
-        g.connect(mix);
-        o.start();
-        return { o, ratio };
-      });
-      // неровность холостого хода
-      const wob = c.createOscillator(),
-        depth = c.createGain();
-      wob.frequency.value = 13;
-      depth.gain.value = 3;
-      wob.connect(depth);
-      voices.forEach(v => depth.connect(v.o.detune));
-      depth.gain.value = 40;
-      wob.start();
-      motor = { c, out, low, voices };
-    }
-    const t = c.currentTime;
-    if (vol) {
-      for (const v of motor.voices) v.o.frequency.setTargetAtTime(freq * v.ratio, t, 0.04);
-      motor.low.frequency.setTargetAtTime(220 + freq * 4.5, t, 0.05);
-    }
-    motor.out.gain.setTargetAtTime(vol, t, 0.05);
+  // ---------- моторы: у каждого типа машины свой голос ----------
+  // pitch: высота; v: голоса [форма, кратность, громкость]; lope: частота «бубнения» и его глубина;
+  // bright: насколько открыт фильтр; q: его звонкость; drive: хрипотца; wob: неровность тона
+  const ENGINES = {
+    sedan: { pitch: 1, v: [['sawtooth', 1, 0.45], ['square', 0.5, 0.35], ['triangle', 2, 0.2]], lope: [13, 0.08], bright: 4, q: 1.2, drive: 1.8, wob: 25, vol: 0.85 },
+    taxi: { pitch: 0.92, v: [['triangle', 1, 0.75], ['square', 0.5, 0.2], ['sine', 3, 0.1]], lope: [22, 0.3], bright: 5, q: 3, drive: 1.4, wob: 45, vol: 0.9 },
+    hatch: { pitch: 1.35, v: [['square', 1, 0.4], ['square', 2.02, 0.15], ['triangle', 0.5, 0.25]], lope: [27, 0.2], bright: 6, q: 4, drive: 1.6, wob: 20, vol: 0.75 },
+    sport: { pitch: 1.45, v: [['sawtooth', 1, 0.5], ['sawtooth', 1.5, 0.3], ['square', 0.5, 0.3]], lope: [31, 0.12], bright: 7, q: 3.5, drive: 3.5, wob: 18, vol: 1 },
+    super: { pitch: 2.1, v: [['sawtooth', 1, 0.42], ['sawtooth', 1.503, 0.32], ['sawtooth', 3.01, 0.22], ['square', 0.5, 0.18]], lope: [48, 0.1], bright: 11, q: 6, drive: 4.5, wob: 10, vol: 1 },
+    suv: { pitch: 0.66, v: [['square', 1, 0.45], ['sawtooth', 0.5, 0.5], ['sawtooth', 1.01, 0.2]], lope: [10, 0.5], bright: 3.5, q: 2.5, drive: 4, wob: 55, vol: 1.1 },
+    pickup: { pitch: 0.75, v: [['square', 1, 0.4], ['square', 0.502, 0.45], ['sawtooth', 2.99, 0.14]], lope: [16, 0.6], bright: 4.5, q: 2, drive: 3, wob: 80, vol: 1.05 },
+    van: { pitch: 0.84, v: [['square', 1, 0.35], ['triangle', 0.5, 0.55], ['sawtooth', 2.5, 0.12]], lope: [18, 0.4], bright: 4, q: 1.8, drive: 2.4, wob: 40, vol: 0.95 },
+    limo: { pitch: 0.7, v: [['sine', 1, 0.8], ['triangle', 0.5, 0.45]], lope: [8, 0.04], bright: 3, q: 0.7, drive: 1, wob: 6, vol: 0.8 },
+    classic: { pitch: 0.82, v: [['sawtooth', 1, 0.4], ['triangle', 0.5, 0.5], ['square', 1.49, 0.16]], lope: [7, 0.85], bright: 3.5, q: 3, drive: 2.2, wob: 110, vol: 1 },
+    road: { pitch: 1.2, v: [['sawtooth', 1, 0.45], ['triangle', 2.01, 0.35], ['sine', 0.5, 0.35]], lope: [19, 0.35], bright: 8, q: 2, drive: 2.5, wob: 35, vol: 0.95 },
+    bike: { pitch: 1.3, v: [['sawtooth', 1, 0.55], ['square', 2.005, 0.3], ['sawtooth', 4.02, 0.12]], lope: [24, 0.55], bright: 9, q: 5, drive: 5, wob: 60, vol: 0.85 },
+    tank: { pitch: 0.48, v: [['square', 1, 0.5], ['sawtooth', 0.5, 0.45], ['square', 2.97, 0.2]], lope: [9, 0.9], bright: 7, q: 1.5, drive: 6, wob: 140, vol: 1.3 },
   };
+  let motor = null;
+  function makeMotor(c, kind) {
+    const E = ENGINES[kind],
+      out = c.createGain(),
+      low = c.createBiquadFilter(),
+      grit = c.createWaveShaper(),
+      mix = c.createGain(),
+      pulse = c.createGain(),
+      all = [];
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) curve[i] = Math.tanh((i / 128 - 1) * E.drive) * 0.8;
+    grit.curve = curve;
+    low.type = 'lowpass';
+    low.Q.value = E.q;
+    out.gain.value = 0;
+    mix.connect(grit);
+    grit.connect(low);
+    low.connect(pulse);
+    pulse.connect(out);
+    out.connect(c.destination);
+    const osc = (type, freq) => {
+      const o = c.createOscillator();
+      o.type = type;
+      o.frequency.value = freq;
+      o.start();
+      all.push(o);
+      return o;
+    };
+    const voices = E.v.map(([type, ratio, level]) => {
+      const o = osc(type, 40 * ratio),
+        g = c.createGain();
+      g.gain.value = level;
+      o.connect(g);
+      g.connect(mix);
+      return { o, ratio };
+    });
+    const wob = osc('sine', E.lope[0] * 1.37),
+      depth = c.createGain();
+    depth.gain.value = E.wob;
+    wob.connect(depth);
+    voices.forEach(v => depth.connect(v.o.detune));
+    const beat = osc('sine', E.lope[0]),
+      amount = c.createGain();
+    pulse.gain.value = 1 - E.lope[1] / 2;
+    amount.gain.value = E.lope[1] / 2;
+    beat.connect(amount);
+    amount.connect(pulse.gain);
+    return { c, kind, E, out, low, voices, all };
+  }
+  window.__engines = Object.keys(ENGINES);
+  window.__engine = function (c, freq, vol, kind) {
+    if (!ENGINES[kind]) kind = 'sedan';
+    if (vol && (!motor || motor.c !== c || motor.kind !== kind)) {
+      if (motor) {
+        motor.all.forEach(o => o.stop());
+        motor.out.disconnect();
+      }
+      motor = makeMotor(c, kind);
+    }
+    if (!motor || motor.c !== c) return;
+    const t = c.currentTime,
+      E = motor.E;
+    if (vol) {
+      const f = freq * E.pitch;
+      for (const v of motor.voices) v.o.frequency.setTargetAtTime(f * v.ratio, t, 0.04);
+      motor.low.frequency.setTargetAtTime(160 + f * E.bright, t, 0.05);
+    }
+    motor.out.gain.setTargetAtTime(vol * E.vol, t, 0.05);
+  };
+})();
+</script>
+<script>
+// Трава, цветы и камешки из кубиков вокруг игрока за городом: без них поля выглядят гладкими.
+(function () {
+  const Q = window.__Q;
+  if (Q.lite) return;
+  const cube = (w, h, d, x, z, shade) => {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.translate(x, h / 2, z);
+    const n = g.attributes.position.count,
+      c = [];
+    for (let i = 0; i < n; i++) {
+      const s = g.attributes.normal.array[i * 3 + 1] > 0.5 ? shade * 1.2 : shade;
+      c.push(s, s, s);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+    return g;
+  };
+  const join = list => {
+    const g = new THREE.BufferGeometry();
+    for (const [name, size] of [
+      ['position', 3],
+      ['normal', 3],
+      ['color', 3],
+    ])
+      g.setAttribute(
+        name,
+        new THREE.Float32BufferAttribute(
+          list.flatMap(p => Array.from(p.attributes[name].array)),
+          size,
+        ),
+      );
+    return g;
+  };
+  const tuft = join([
+    cube(0.11, 0.42, 0.11, 0, 0, 1),
+    cube(0.1, 0.27, 0.1, 0.17, 0.07, 0.86),
+    cube(0.1, 0.31, 0.1, -0.13, 0.14, 0.93),
+    cube(0.09, 0.2, 0.09, 0.03, -0.17, 0.8),
+  ]);
+  const flower = join([cube(0.06, 0.3, 0.06, 0, 0, 0.45), cube(0.18, 0.14, 0.18, 0, 0, 1).translate(0, 0.3, 0)]);
+  const pebble = join([cube(0.36, 0.2, 0.3, 0, 0, 1), cube(0.18, 0.14, 0.18, 0.24, 0.1, 0.85)]);
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const make = (geo, max) => {
+    const m = new THREE.InstancedMesh(geo, mat, max);
+    m.frustumCulled = false;
+    m.receiveShadow = true;
+    // цвет каждого пучка должен существовать до первой отрисовки, иначе всё будет белым
+    m.setColorAt(0, new THREE.Color(0xffffff));
+    m.count = 0;
+    scene.add(m);
+    return m;
+  };
+  const kinds = { tuft: make(tuft, 2600), flower: make(flower, 260), pebble: make(pebble, 700) };
+  const hash = (x, z, k) => {
+    const v = Math.sin(x * 127.1 + z * 311.7 + k * 74.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  // цвета по местности: луга, пустыня, лес, снег
+  const GRASS = [0x5f9c38, 0xb59a55, 0x3f7f32, 0xdfe8ee],
+    STONE = [0x8b8f94, 0xb06a3f, 0x777d70, 0xc9d3da],
+    BLOOMS = [0xfde047, 0xffffff, 0xf472b6, 0xa78bfa, 0xfb7185];
+  const D = new THREE.Object3D(),
+    C = new THREE.Color(),
+    spot = new Map();
+  let lx = 1e9,
+    lz = 1e9,
+    city = null;
+  function free(i, j, x, z) {
+    const key = i * 65536 + j;
+    let v = spot.get(key);
+    if (v === undefined) {
+      v =
+        CITY.roadDist(x, z) > 1.6 && !CITY.placeAt(x, z, 1)
+          ? { y: window.__outH(x, z), b: CITY.biomeAt(x, z) }
+          : null;
+      if (spot.size > 20000) spot.clear();
+      spot.set(key, v);
+    }
+    return v;
+  }
+  function put(kind, x, y, z, turn, size, color) {
+    const m = kinds[kind];
+    if (m.count >= m.instanceMatrix.count) return;
+    D.position.set(x, y - 0.03, z);
+    D.rotation.set(0, turn, 0);
+    D.scale.setScalar(size);
+    D.updateMatrix();
+    m.setMatrixAt(m.count, D.matrix);
+    m.setColorAt(m.count++, C.setHex(color));
+  }
+  function fill(cx, cz) {
+    for (const k in kinds) kinds[k].count = 0;
+    const STEP = 1.5,
+      R = 26,
+      i0 = Math.floor((cx - R) / STEP),
+      i1 = Math.ceil((cx + R) / STEP),
+      j0 = Math.floor((cz - R) / STEP),
+      j1 = Math.ceil((cz + R) / STEP);
+    for (let i = i0; i <= i1; i++)
+      for (let j = j0; j <= j1; j++) {
+        const x = i * STEP + (hash(i, j, 1) - 0.5) * 1.3,
+          z = j * STEP + (hash(i, j, 2) - 0.5) * 1.3,
+          d = Math.hypot(x - cx, z - cz);
+        if (d > R || (Math.abs(x) < 126 && Math.abs(z) < 126)) continue;
+        const u = hash(i, j, 3);
+        if (u > 0.55) continue;
+        const at = free(i, j, x, z);
+        if (!at) continue;
+        const size = (0.45 + hash(i, j, 4) * 0.45) * Math.min(1, (R - d) / 7),
+          turn = hash(i, j, 5) * 6.3;
+        const dry = at.b === 1 || at.b === 3;
+        if (u < (dry ? 0.06 : 0.025)) put('pebble', x, at.y, z, turn, size, STONE[at.b]);
+        else if (u < 0.05 && !dry) put('flower', x, at.y, z, turn, size, BLOOMS[Math.floor(hash(i, j, 6) * 5)]);
+        else if (!dry || u < 0.14) put('tuft', x, at.y, z, turn, size, GRASS[at.b]);
+      }
+    for (const k in kinds) {
+      kinds[k].instanceMatrix.needsUpdate = true;
+      if (kinds[k].instanceColor) kinds[k].instanceColor.needsUpdate = true;
+    }
+  }
+  onTick('country-grass', function () {
+    const x = camera.position.x,
+      z = camera.position.z;
+    if (city !== CITY.seed) {
+      city = CITY.seed;
+      spot.clear();
+      lx = 1e9;
+    }
+    if (!window.__outH || !CITY.roadDist || Math.hypot(x - lx, z - lz) < 5) return;
+    lx = x;
+    lz = z;
+    if (Math.max(Math.abs(x), Math.abs(z)) < 90) for (const k in kinds) kinds[k].count = 0;
+    else fill(x, z);
+  });
+})();
+</script>
+<script>
+// Разговоры: у каждой профессии свои вопросы и своё дело, у каждого человека — свои личные темы.
+(function () {
+  const G = window.GAME,
+    J = window.__jobs,
+    W = window.__world;
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const pay = n => {
+    if (G.money < n) return false;
+    G.money -= n;
+    window.__wallet();
+    return true;
+  };
+  const gain = n => {
+    G.money += n;
+    window.__wallet();
+  };
+  const tune = (notes, step = 160, type = 'triangle') =>
+    notes.forEach((f, i) => setTimeout(() => f && J.tone(f, step / 800, 0.09, type), i * step));
+  const nearCar = () =>
+    cars.find(c => !c.wreck && c.mesh.visible && Math.hypot(c.mesh.position.x - player.pos.x, c.mesh.position.z - player.pos.z) < 16);
+
+  // ---------- подработка «отнеси посылку» ----------
+  let parcel = null;
+  onTick('npc-parcel', function () {
+    if (!parcel) return;
+    if (Math.hypot(player.pos.x - parcel.x, player.pos.z - parcel.z) < 12) {
+      gain(parcel.pay);
+      J.tell('📦 Посылка доставлена: +$' + parcel.pay + '. Внутри тикало, но это уже не твоя проблема.');
+      parcel = null;
+    }
+  });
+
+  // ---------- викторина: вопрос и три ответа прямо в окне разговора ----------
+  function quiz(c, question, right, wrong, win, lose, prize) {
+    const opts = [right, ...wrong].sort(() => Math.random() - 0.5).map(a => [
+      a,
+      () => {
+        if (a === right) {
+          gain(prize);
+          c.e.rel++;
+          c.back(win + ' Держи $' + prize + '.');
+        } else c.back(lose);
+      },
+    ]);
+    c.show(question, opts);
+  }
+
+  // q — вопросы [вопрос, ответы по очереди], act — дело этого человека [надпись, что происходит]
+  const JOBS = {
+    монтажник: {
+      q: [
+        ['Не страшно на высоте?', ['Страшно внизу. Внизу начальник.', 'Я не падал ни разу. Дважды спускался очень быстро.']],
+        ['Что сейчас строите?', ['То, что ты вчера снёс. И позавчера. Я на тебе дом построил. В смысле — купил.', 'Лестницу. Пока без дома. Дом в следующем квартале бюджета.']],
+      ],
+      act: [
+        'Почини мою машину ($60)',
+        c => {
+          const car = nearCar();
+          if (!car) return c.back('Машину сначала подгони. На тебе я болты крутить не буду.');
+          if (!pay(60)) return c.back('Без денег я чиню только взглядом. Вот, посмотрел. Не помогло.');
+          car.hp = 100;
+          tune([180, 240, 180, 320], 120, 'square');
+          c.back('Готово. Лишние детали забери себе, они всё равно ни на что не влияли. Наверное.');
+        },
+      ],
+    },
+    крановщик: {
+      q: [
+        ['Как туда залезаешь?', ['Медленно. Обедаю там же. Живу там же. Жена присылает еду голубями.', 'Лифт сломан с две тысячи девятнадцатого. Зато ноги — как у кенгуру.']],
+        ['Что видно сверху?', ['Всё. Например, как ты вчера припарковался. Я плакал.', 'Видел, как сосед с третьего этажа репетирует увольнение. Уже год репетирует.']],
+      ],
+      act: [
+        'Что бы снести?',
+        c => {
+          const j = J.offers()[0];
+          if (!j) return c.back('Всё уже снесено. Иди отдохни, маньяк.');
+          W.setWay([j.x, j.z]);
+          c.back('Вон тот столб света видишь? Поставил тебе метку. Если что — ты меня не видел.');
+        },
+      ],
+    },
+    дорожник: {
+      q: [
+        ['Когда достроите дорогу?', ['Какую именно? Мы их не достраиваем, мы их навещаем.', 'По плану — в мае. Года план не уточняет.']],
+        ['Почему вы втроём копаете одну яму?', ['Один копает, второй смотрит, третий отвечает на такие вопросы.', 'Это не яма. Это перспективная яма.']],
+      ],
+      act: [
+        'Дай оранжевую каску на удачу',
+        c => {
+          if (c.e.helmet) return c.back('Каска одна, и ты её уже мысленно забрал.');
+          c.e.helmet = 1;
+          J.heal(40);
+          c.back('Не дам. Но постучу своей по твоей — примета такая. Здоровья прибавилось, заметил?');
+        },
+      ],
+    },
+    юрист: {
+      q: [
+        ['Это законно — сносить дома?', ['Смотря кто спрашивает и есть ли у него кувалда. У тебя есть. Законно.', 'Законно всё, что нельзя доказать. Доказать можно всё, кроме твоей парковки.']],
+        ['Сколько стоит консультация?', ['Вот эта фраза уже сто долларов. Но первую я дарю. Вторую — продаю.', 'Я беру по часам. Часы тоже беру.']],
+      ],
+      act: [
+        'Сними с меня розыск ($300)',
+        c => {
+          if (!window.__stars()) return c.back('Тебя никто не ищет. Даже мама? Даже мама.');
+          if (!pay(300)) return c.back('За такие деньги я могу только громко возмутиться в твою защиту.');
+          window.__setHeat(0);
+          c.back('Готово. По документам это был не ты, а твой очень похожий кот.');
+        },
+      ],
+    },
+    риелтор: {
+      q: [
+        ['Как рынок жилья?', ['Отлично! Дома освобождаются быстрее, чем строятся. Спасибо тебе.', '«Уютная квартира с панорамным видом» — это та, где больше нет стены.']],
+        ['Что значит «требует ремонта»?', ['Что пол тоже требуется.', 'Это когда крыша есть, но у соседей.']],
+      ],
+      act: [
+        'Покажи дом на продажу',
+        c => {
+          const h = W.home.HOMES.filter(q => !(G.homes || {})[q.id]).sort((a, b) => a.home - b.home)[0];
+          if (!h) return c.back('Всё скупил ты. Мне теперь продавать нечего. Ищу работу. Бариста не нужен?');
+          W.setWay([h.cx, h.cz]);
+          c.back('«' + h.name + '», всего $' + h.home + '. Тихое место: соседей нет на километр, их можно понять. Метку поставил.');
+        },
+      ],
+    },
+    банкир: {
+      q: [
+        ['Где лучше хранить деньги?', ['У меня. Следующий вопрос.', 'Под матрасом. Но матрасы в этом городе часто взлетают.']],
+        ['А вы сами богатый?', ['У меня есть всё. В кредит.', 'Был богатый. Потом купил машину и встретил тебя.']],
+      ],
+      act: [
+        'Вложить $100 «в надёжное дело»',
+        c => {
+          if (!pay(100)) return c.back('Сто долларов — это минимальный размер мечты. У тебя пока полмечты.');
+          if (Math.random() < 0.46) {
+            gain(220);
+            c.back('Выстрелило! Дело было в производстве касок. Держи $220, пока я не передумал.');
+          } else c.back(pick(['Фонд вложился в стеклянный завод рядом с твоей стройкой. Мне очень жаль.', 'Деньги работают. Не на тебя, но работают.']));
+        },
+      ],
+    },
+    архитектор: {
+      q: [
+        ['Какой ваш лучший проект?', ['Дом без окон. Зато с них никто не выпал.', 'Сарай. Единственное, что ты ещё не нашёл.']],
+        ['Почему все дома квадратные?', ['Круглый кирпич ещё не изобрели. Я пробовал — укатился.', 'Это не квадрат, это смелый отказ от овала.']],
+      ],
+      act: [
+        'Оцени мои сносы',
+        c => {
+          const n = destroyedBlocksTotal;
+          c.back(
+            n < 100
+              ? 'Ты пока не разрушитель. Ты — лёгкий сквозняк.'
+              : n < 2000
+                ? n + ' блоков. Работа крепкая, но без души. Попробуй сносить с выражением.'
+                : n + ' блоков… Я десять лет учился это строить. Можно я тебя обниму и немножко придушу?',
+          );
+        },
+      ],
+    },
+    учитель: {
+      q: [
+        ['Как дети?', ['Спрашивают, почему школа ещё стоит. Смотрят в твою сторону с надеждой.', 'Один написал сочинение «Мой герой — мужик с кувалдой». Поставила двойку. За запятые.']],
+        ['Чему учите?', ['Что дважды два — четыре, а после взрыва бывает пять кусков стены.', 'Терпению. В основном себя.']],
+      ],
+      act: [
+        'Задайте мне вопрос',
+        c => {
+          const Q = pick([
+            ['Что тяжелее: килограмм кирпичей или килограмм пуха?', 'Одинаково', ['Кирпичей', 'Зависит, куда прилетит'], 'Умница.', 'Садись, два. Но если прилетит — согласна, разница есть.'],
+            ['Сколько углов у комнаты после одного динамита?', 'Зависит от динамита', ['Четыре', 'Какая комната?'], 'Научный подход!', 'Неверно. Ты прогулял физику и половину стены.'],
+            ['Что надо сделать перед сносом дома?', 'Выгнать жильцов', ['Поздороваться с домом', 'Ничего, так интереснее'], 'Совесть на месте.', 'Я вызываю твоих родителей.'],
+          ]);
+          quiz(c, Q[0], Q[1], Q[2], Q[3], Q[4], 30);
+        },
+      ],
+    },
+    дизайнер: {
+      q: [
+        ['Какой сейчас тренд?', ['Дырка в стене. «Индустриальный лофт». Ты законодатель мод.', 'Бежевый. Всегда бежевый. Мне за это платят.']],
+        ['Что не так с городом?', ['Шрифт на вывесках. С остальным я смирилась.', 'Слишком много кубов. Я три года добиваюсь одной закруглённой лавочки.']],
+      ],
+      act: [
+        'Как я выгляжу?',
+        c =>
+          c.back(
+            pick([
+              'Как человек, у которого весь гардероб — одна рубашка и уверенность.',
+              'Куртка «пыль веков», причёска «после взрыва». Цельный образ!',
+              'Неплохо. Если смотреть издалека. Ещё дальше. Вот там постой.',
+              'Кувалда тебя стройнит.',
+            ]),
+          ),
+      ],
+    },
+    студент: {
+      q: [
+        ['Как сессия?', ['Сессия сдала меня.', 'Преподаватель сказал «приходите осенью». Я пришёл. Корпуса нет. Это был ты?']],
+        ['Чем питаешься?', ['Дошираком и надеждой. Надежда кончилась в среду.', 'Хожу на презентации ради печенья. Уже эксперт по пылесосам.']],
+      ],
+      act: [
+        'Помочь с экзаменом?',
+        c => {
+          const Q = pick([
+            ['Билет 7: что такое «несущая стена»?', 'Та, что держит дом', ['Та, что сплетничает', 'Та, что несёт яйца'], 'Сдал! Ты гений!', 'Отчислен. Мы оба.'],
+            ['Из чего делают стекло?', 'Из песка', ['Из прозрачных камней', 'Из замёрзшего воздуха'], 'Красавчик!', 'Ну всё, я в армию.'],
+          ]);
+          quiz(c, Q[0], Q[1], Q[2], Q[3], Q[4], 25);
+        },
+      ],
+    },
+    курьер: {
+      q: [
+        ['Много заказов?', ['Сорок в день. Тридцать девять — в дома, которых уже нет.', 'Клиент написал «подъезд там, где дыра». Их тут все такие.']],
+        ['Что самое странное доставляли?', ['Одну левую тапку. Правую заказали отдельно, другой службой.', 'Живого гуся. Мы до сих пор не разговариваем.']],
+      ],
+      act: [
+        'Есть подработка?',
+        c => {
+          if (parcel) return c.back('Ты ещё ту не донёс. Она, кстати, начала пахнуть.');
+          const L = CITY.places.filter(q => Math.hypot(q.cx - player.pos.x, q.cz - player.pos.z) > 120),
+            to = pick(L.length ? L : CITY.places),
+            sum = Math.round(60 + Math.hypot(to.cx - player.pos.x, to.cz - player.pos.z) * 0.4);
+          parcel = { x: to.cx, z: to.cz, pay: sum };
+          W.setWay([to.cx, to.cz]);
+          c.back('Отнеси коробку: «' + to.name + '». Плачу $' + sum + '. Не тряси. Не нюхай. Не спрашивай.');
+        },
+      ],
+    },
+    программист: {
+      q: [
+        ['Почините мне телефон?', ['Выключи и включи. Если не помогло — выключи и не включай. Проблема решена.', 'Я программист, а не волшебник. Волшебник сидит этажом выше и берёт дороже.']],
+        ['Над чем работаешь?', ['Три дня ищу одну запятую. Нашёл две лишние. Стало хуже.', 'Приложение, которое предупреждает о твоём приближении. Уже миллион скачиваний.']],
+      ],
+      act: [
+        'Взломай мне банкомат',
+        c => {
+          if (c.e.hacked) return c.back('Второй раз нельзя, он меня запомнил.');
+          c.e.hacked = 1;
+          const n = 20 + Math.floor(Math.random() * 60);
+          tune([880, 660, 990, 1320], 90, 'square');
+          gain(n);
+          c.back('Шучу, я просто перевёл тебе свои: $' + n + '. Взламывать страшно, а дружить хочется.');
+        },
+      ],
+    },
+    таксист: {
+      q: [
+        ['Как пробки?', ['Одна. От твоего вчерашнего дома поперёк дороги.', 'Я в пробке с понедельника. Дети растут по фотографиям.']],
+        ['Расскажите про политику.', ['Садись, ехать три минуты, а рассказывать четыре часа.', 'Я бы этим городом управлял так: сначала — шашлык. Дальше по обстоятельствам.']],
+      ],
+      act: [
+        'Отвези по метке ($40)',
+        c => {
+          const w = W.way();
+          if (!w) return c.back('Куда? Поставь метку на карте (клавиша M), я мысли читаю только за чаевые.');
+          if (!pay(40)) return c.back('Бесплатно я вожу только тёщу. И то в одну сторону.');
+          c.close('Пристегнись! Хотя чем…');
+          player.pos.set(w[0], surfaceAt(w[0], w[1], 40) + 1.8, w[1]);
+          player.vel.set(0, 0, 0);
+          tune([220, 0, 330, 440], 110, 'sawtooth');
+        },
+      ],
+    },
+    музыкант: {
+      q: [
+        ['Где выступаешь?', ['В подземном переходе. Акустика отличная, публика проходная.', 'На свадьбах. Трижды просили не петь. Четырежды заплатили за это.']],
+        ['Какой жанр играешь?', ['Пост-обвальный рок. Барабанщик — экскаватор.', 'Грустное инди про то, как у меня снесли гараж с инструментами. Привет.']],
+      ],
+      act: [
+        'Сыграй что-нибудь ($10)',
+        c => {
+          if (!pay(10)) return c.back('За так я играю только на нервах.');
+          c.e.rel += 2;
+          tune(
+            pick([
+              [262, 330, 392, 523, 0, 392, 523],
+              [392, 392, 440, 392, 523, 494, 0, 392, 392, 440, 392, 587, 523],
+              [330, 294, 262, 294, 330, 330, 330],
+            ]),
+            190,
+          );
+          c.back('♪ Ты ломал, я пе-е-ел… ♪ Дальше не придумал. За вторую часть отдельно.');
+        },
+      ],
+    },
+    фотограф: {
+      q: [
+        ['Что снимаешь?', ['Облака. Они единственные не убегают и не взрываются.', 'Свадьбы и аварии. Иногда это один заказ.']],
+        ['Можно стать моделью?', ['С таким лицом? Конечно. Для плаката «Не влезай, убьёт».', 'Встань боком. Теперь спиной. Теперь уйди из кадра. Идеально!']],
+      ],
+      act: [
+        'Сфоткай меня',
+        c => {
+          const f = document.createElement('div');
+          f.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:60;pointer-events:none;transition:opacity .5s';
+          document.body.append(f);
+          setTimeout(() => (f.style.opacity = 0), 60);
+          setTimeout(() => f.remove(), 700);
+          J.tone(1500, 0.05, 0.12, 'square');
+          c.back(pick(['Шедевр. Называется «Человек и его ошибки».', 'Ты моргнул. Ты отвернулся. Ты вообще ушёл бы — вышло бы лучше.', 'Повешу в подъезде. С подписью «разыскивается».']));
+        },
+      ],
+    },
+    бариста: {
+      q: [
+        ['Что посоветуете?', ['Капучино «Обвал»: пенка, пыль штукатурки, щепотка отчаяния.', 'Воду. Она у нас получается лучше всего.']],
+        ['Почему так дорого?', ['Зёрна собраны вручную, поджарены вручную и один раз спасены из-под твоей кувалды.', 'Это не дорого. Это «авторское».']],
+      ],
+      act: [
+        'Налей бодрящего ($8)',
+        c => {
+          if (!pay(8)) return c.back('Могу дать понюхать бесплатно.');
+          J.heal(25);
+          tune([600, 500, 700], 80, 'sine');
+          c.back('Тройной эспрессо. Если увидишь звуки — это нормально.');
+        },
+      ],
+    },
+    спортсмен: {
+      q: [
+        ['Сколько жмёшь?', ['Сотку. Рублей. Из тёщи.', 'Жму всё: руки, кнопки, на жалость.']],
+        ['Дайте совет по тренировкам.', ['Бегай от взрывов. Лучшее кардио в городе.', 'День ног, день спины, шесть дней отдыха от первых двух.']],
+      ],
+      act: [
+        'Кто больше отожмётся? ($20)',
+        c => duel(c, 'отжиманий'),
+      ],
+    },
+    повар: {
+      q: [
+        ['Что сегодня в меню?', ['Суп дня. Дня какого — лучше не уточнять.', 'Котлета «Сюрприз». Сюрприз в том, что это не котлета.']],
+        ['В чём секрет борща?', ['Варить так долго, чтобы гости согласились на любой.', 'Свёкла, любовь и не говорить жене, что ел в другом месте.']],
+      ],
+      act: [
+        'Покорми голодного',
+        c => {
+          if (c.e.fed) return c.back('Я кормлю один раз. Дальше ты называешься «нахлебник».');
+          c.e.fed = 1;
+          window.__give('sandwich');
+          c.back('Держи бутерброд. Колбаса настоящая. Я проверял. Она не возражала.');
+        },
+      ],
+    },
+    кассир: {
+      q: [
+        ['Есть скидки?', ['Есть. Не для вас, но есть.', 'Скидка сто процентов на чек. Сам чек, бумажку.']],
+        ['Как смена?', ['Четырнадцатый час. Я уже пробиваю людей как товар. Вы — сорок девять девяносто.', 'Мужик расплачивался мелочью. Это было в марте. Мы ещё считаем.']],
+      ],
+      act: [
+        'Пакет нужен?',
+        c => c.back(pick(['Это моя реплика! Как ты смеешь!', 'Нужен. Мне. Надеть на голову и отдохнуть.', 'Пакет — пять долларов. Пакет с пакетами — семья.'])),
+      ],
+    },
+    тренер: {
+      q: [
+        ['Как накачаться?', ['Приходи три раза в неделю. Плати пять. Два — за моральный ущерб.', 'Таскай кирпичи за собой. У тебя их достаточно.']],
+        ['А протеин нужен?', ['Нужен. Мне. Продать тебе.', 'Бабушкины пирожки. Тот же эффект, только в стороны.']],
+      ],
+      act: ['Давай на спор: планка ($20)', c => duel(c, 'секунд планки')],
+    },
+    'смотритель автоматов': {
+      q: [
+        ['Автоматы честные?', ['Абсолютно. Честно забирают всё.', 'Один выдал приз в прошлом году. Мы его уволили.']],
+        ['Какой рекорд в зале?', ['Мой. Я выдернул шнур сразу после.', 'Сорок часов без сна. Парень теперь разговаривает только звуками «пиу».']],
+      ],
+      act: [
+        'Напёрстки! ($20)',
+        c => {
+          if (!pay(20)) return c.back('Без ставки напёрстки — это просто посуда.');
+          const win = Math.floor(Math.random() * 3);
+          c.show(
+            'Кручу, верчу, запутать хочу… Где шарик?',
+            ['Левый', 'Средний', 'Правый'].map((t, i) => [
+              t,
+              () => {
+                if (i === win) {
+                  gain(60);
+                  c.back('Угадал?! Такого не было с открытия. Держи $60.');
+                } else c.back(pick(['Пусто. Шарик ушёл в другую семью.', 'Мимо! Шарик у меня в рукаве… то есть под другим.']));
+              },
+            ]),
+          );
+        },
+      ],
+    },
+    администратор: {
+      q: [
+        ['Есть свободные номера?', ['Все свободные. Особенно те, что без стен.', 'Люкс с видом на соседний люкс. Буквально: стены нет.']],
+        ['Что входит в завтрак?', ['Слово «завтрак».', 'Яйцо. Одно. На этаж.']],
+      ],
+      act: [
+        'Поспать до утра ($25)',
+        c => {
+          if (!pay(25)) return c.back('Бесплатно можно поспать на лавке. Голуби включены.');
+          window.GAME_TIME.t = 0.3;
+          J.heal(100);
+          c.close('Доброе утро! Храпел так, что вызвали пожарных.');
+        },
+      ],
+    },
+    'офисный работник': {
+      q: [
+        ['Чем занимаешься?', ['Переношу цифры из одной таблицы в другую. Потом обратно. Это называется отчётность.', 'Делаю вид. Уже семь лет. Дали повышение.']],
+        ['Как начальник?', ['Говорит «мы — семья». Алименты не платит.', 'Назначил планёрку о том, почему мало времени на работу.']],
+      ],
+      act: [
+        'Снести твой офис?',
+        c => c.back(pick(['Да! Только в понедельник, до девяти. И принтер — отдельно, медленно.', 'Я не могу это обсуждать. Но окно переговорки слева. Я ничего не говорил.'])),
+      ],
+    },
+    фрилансер: {
+      q: [
+        ['Не скучно работать дома?', ['Нет. Я разговариваю с холодильником, он отличный коллега.', 'Я не был в штанах с января.']],
+        ['Много платят?', ['Обещали «выложить в портфолио и прославить». Жду славу, ем гречку.', 'Клиент прислал правки номер сорок семь: «верните как было».']],
+      ],
+      act: [
+        'Давай я закажу тебе логотип',
+        c => c.back(pick(['Сколько у тебя денег? Отлично, это будет буква «А».', 'Только без «поиграйте шрифтами». Я с ними уже доигрался.'])),
+      ],
+    },
+    менеджер: {
+      q: [
+        ['Что на планёрке?', ['Обсуждаем, как реже собираться. Третий час.', 'Решили создать комиссию по решению. Я комиссия.']],
+        ['Какой у вас KPI?', ['Сказать «давайте синхронизируемся» сорок раз в день. Уже тридцать девять.', 'Никто не знает, что это, но у меня он растёт.']],
+      ],
+      act: ['Я хочу к вам на работу', c => c.back('Расскажите о своих слабых сторонах. …«Кувалда» — это не сторона. Мы вам перезвоним. Из укрытия.')],
+    },
+    жилец: {
+      q: [
+        ['Как соседи?', ['Сверху топают, снизу стучат, сбоку — ты со своим динамитом.', 'Отличные! Были. Пока ты не убрал их вместе с этажом.']],
+        ['Что по коммуналке?', ['Плачу за отопление, свет и лифт. Есть только «за».', 'Пришёл счёт за воду из фонтана во дворе. Фонтана нет.']],
+      ],
+      act: [
+        'Чаю не нальёте?',
+        c => {
+          if (c.e.tea) return c.back('Заварка одна, и она устала.');
+          c.e.tea = 1;
+          J.heal(30);
+          c.back('Садись. Печенье не бери, оно декоративное с две тысячи двадцатого.');
+        },
+      ],
+    },
+    няня: {
+      q: [
+        ['Где дети?', ['Играют в прятки. Третий день. Я выигрываю.', 'Спят. Тихо! Разбудишь — будешь укладывать сам.']],
+        ['Трудная работа?', ['Мне сегодня объяснили, что суп — это «горячая лужа». Возразить нечего.', 'Я читала «Колобка» сорок раз. Теперь болею за лису.']],
+      ],
+      act: ['Расскажите сказку', c => c.back('Жил-был дом. Крепкий, хороший. Потом пришёл дядя с ракетницей… Всё, конец. Спи.')],
+    },
+  };
+  function duel(c, what) {
+    if (!pay(20)) return c.back('Ставка двадцать. Отжимания в долг не принимаются.');
+    const me = 8 + Math.floor(Math.random() * 45),
+      him = 8 + Math.floor(Math.random() * 42);
+    tune([200, 0, 200, 0, 200, 0, 300], 140, 'square');
+    if (me > him) {
+      gain(45);
+      c.back('Ты — ' + me + ' ' + what + ', я — ' + him + '. Победил… Это потому что у меня был день ног. Держи $45.');
+    } else c.back('Я — ' + him + ', ты — ' + me + ' ' + what + '. Двадцатка моя. Приходи, когда перестанешь кряхтеть.');
+  }
+
+  // ---------- личные темы: каждому человеку достаются свои три ----------
+  const ASK = [
+    ['Есть мечта?', 'Прожить неделю, и чтобы у меня не выбило стекло.'],
+    ['Есть мечта?', 'Выспаться. Я не прошу многого — часов четыреста.'],
+    ['Кто ты по гороскопу?', 'Стрелец. Но по факту — мишень.'],
+    ['Веришь в привидения?', 'Нет. Они тоже в меня не верят, мы квиты.'],
+    ['Что в кармане?', 'Ключи от квартиры, которой нет. Ношу по привычке.'],
+    ['Есть домашнее животное?', 'Кот. Точнее, я — его домашнее животное.'],
+    ['Есть домашнее животное?', 'Был хомяк. Уехал после первого взрыва. Присылает открытки.'],
+    ['Любимое блюдо?', 'То, что приготовил не я.'],
+    ['Как здоровье?', 'Колено предсказывает дождь, спина — зарплату. Колено точнее.'],
+    ['Женат? Замужем?', 'Был случай. Теперь только с диваном.'],
+    ['Что читаешь?', 'Состав на пачке чипсов. Захватывающе, конец открытый.'],
+    ['Умеешь хранить секреты?', 'Отлично. Настолько, что сразу забываю. Что ты спросил?'],
+    ['Как провёл выходные?', 'Начал ремонт. Закончил разговаривать с соседями.'],
+    ['Как провёл выходные?', 'Лежал. Потом устал и прилёг.'],
+    ['Чего боишься?', 'Звонков с незнакомого номера. И тебя. Но номера сильнее.'],
+    ['Есть талант?', 'Открываю пакет молока так, что он везде.'],
+    ['Во сколько встаёшь?', 'По первому взрыву. Очень удобно, будильник продал.'],
+    ['Копишь на что-нибудь?', 'На новые окна. Уже на седьмые.'],
+    ['Куда бы уехал?', 'В Сосновск. Там из разрушений только комары.'],
+    ['Что думаешь о голубях?', 'Они знают больше, чем говорят. А говорят они «гур».'],
+    ['Занимаешься спортом?', 'Бегу за автобусом. Счёт пока в пользу автобуса.'],
+    ['Какой у тебя жизненный девиз?', '«Само рассосётся». Ни разу не рассосалось, но девиз красивый.'],
+    ['Ты когда-нибудь дрался?', 'С пододеяльником. Проиграл, нашли к утру.'],
+    ['Что бы ты сделал с миллионом?', 'Отдал бы долги. Остальным кредиторам — извинения.'],
+  ];
+  // ---------- маленькие взаимодействия ----------
+  const FUN = [
+    [
+      'Дать пять',
+      c => {
+        J.tone(320, 0.06, 0.16, 'square');
+        c.back(pick(['Хлоп! Ладонь теперь пульсирует. Спасибо, живой себя почувствовал.', 'Ты промахнулся. Мы оба сделаем вид, что этого не было.']));
+      },
+    ],
+    [
+      'Сделать комплимент',
+      c => {
+        c.e.rel++;
+        c.back(pick(['Мне? Это… это первый раз с выпускного. Дай я запишу.', 'Спасибо. А теперь скажи, что тебе нужно.', '«Красивые уши»? Странно, но беру.']));
+      },
+    ],
+    [
+      'Рассказать анекдот',
+      c => {
+        const bad = Math.random() < 0.5;
+        if (!bad) c.e.rel++;
+        c.back(bad ? pick(['…это всё? Я стою и жду вторую часть.', 'Смешно. Где-то. Не здесь.']) : pick(['АХАХА! Стой, дай отдышаться… Не понял, но смешно!', 'Всё, я это расскажу на работе и припишу себе.']));
+      },
+    ],
+    [
+      'А расскажи анекдот ты',
+      c =>
+        c.back(
+          pick([
+            'Приходит строитель на стройку, а стройки нет. «Ну, — говорит, — быстро мы сегодня».',
+            '— Доктор, у меня провалы в памяти. — Давно? — Что давно?',
+            'Купил мужик шляпу, а она ему как раз. Всё. Город у нас суровый, анекдоты тоже.',
+            '— Почему у вас дверь без ручки? — Чтобы воры подумали, что это стена.',
+            'Встречаются два кирпича. Один говорит: «Что-то ты с лица сошёл». — «Это кувалда».',
+            'Экстрасенс открыл дверь до того, как я постучал. Ударил меня ею. Не предвидел.',
+          ]),
+        ),
+    ],
+    [
+      'Камень, ножницы, бумага',
+      c =>
+        c.show(
+          'Ставлю своё достоинство. Раз, два, три!',
+          ['✊ Камень', '✌️ Ножницы', '✋ Бумага'].map((t, i) => [
+            t,
+            () => {
+              const him = Math.floor(Math.random() * 3),
+                res = (i - him + 3) % 3;
+              const shown = ['камень', 'ножницы', 'бумага'][him];
+              if (res === 0) c.back('У меня тоже ' + shown + '. Мы родственные души. Это пугает.');
+              else if (res === 2) c.back('У меня ' + shown + '. Ты победил. Достоинство забирай, оно маленькое.');
+              else c.back('У меня ' + shown + '! Я чемпион! Мама, ты видела?!');
+            },
+          ]),
+        ),
+    ],
+  ];
+  const own = new WeakMap();
+  // свой набор у каждого человека, и он не меняется от разговора к разговору
+  function themes(e) {
+    let t = own.get(e);
+    if (!t) {
+      const take = (list, n) => list.slice().sort(() => Math.random() - 0.5).slice(0, n);
+      const ask = take(ASK, ASK.length).filter((a, i, all) => all.findIndex(b => b[0] === a[0]) === i);
+      own.set(e, (t = { ask: ask.slice(0, 2), fun: take(FUN, 2), n: {} }));
+    }
+    return t;
+  }
+  const work = e => JOBS[e.job];
+  window.__npcChat = {
+    JOBS,
+    // дело по профессии: показывается в главном меню разговора
+    act: c => (work(c.e) ? [[work(c.e).act[0], () => work(c.e).act[1](c)]] : []),
+    // темы для «Поболтать»
+    topics(c) {
+      const t = themes(c.e),
+        job = work(c.e);
+      const turn = (key, answers) => c.back(answers[(t.n[key] = (t.n[key] ?? -1) + 1) % answers.length]);
+      return [
+        ...(job ? job.q.map(([q, a], i) => [q, () => turn('j' + i, a)]) : []),
+        ...t.ask.map(([q, a]) => [q, () => c.back(a)]),
+        ...t.fun.map(([label, f]) => [label, () => f(c)]),
+      ];
+    },
+  };
+
+  // ---------- ещё больше болтовни на улице и по телефону ----------
+  const S = window.__chatter;
+  S.TALK.push(
+    ['Я вчера сходил к психологу.', 'И что?', 'Теперь он ходит к психологу.'],
+    ['Почему ты в каске на свидание?', 'Мы встречаемся в этом районе.', 'А, ну да. Романтика.'],
+    ['Мне дом достался от деда.', 'Ого! И где он?', 'Дед или дом?', 'Дом.', 'Теперь везде.'],
+    ['Ты похудел!', 'Нет, это просто дверной проём стал шире.'],
+    ['Сколько время?', 'Без пяти обвал.', 'Успеваю.'],
+    ['Я бросил курить.', 'Молодец!', 'В урну. Урна загорелась. Теперь я бросил и бегать.'],
+    ['Как тёща?', 'Переехала к нам.', 'Сочувствую.', 'Себе посочувствуй, я дал ей твой адрес.'],
+    ['Ты веришь в любовь с первого взгляда?', 'Я верю в кредит с первого паспорта.'],
+    ['Мой кот выучил слово.', 'Какое?', '«Мяу».', '…', 'Но с каким смыслом!'],
+    ['Чего в бронежилете?', 'Иду к соседу за солью.'],
+    ['Я на диете.', 'А пирожок?', 'Это свидетель. Его надо убрать.'],
+    ['Открыл бизнес!', 'Какой?', 'Вставляю окна.', 'Тут?', 'Я буду миллионером или сойду с ума.'],
+    ['У меня отпуск!', 'Куда поедешь?', 'На балкон.', 'А балкон есть?', 'Утром был.'],
+    ['Ты чего шепчешься?', 'Голуби слушают.', 'Голуби?', 'Тише! Этот с красным глазом — старший.'],
+    ['Жена просила купить хлеба.', 'Купил?', 'Купил мотоцикл.', 'А хлеб?', 'Теперь за ним быстро ездить.'],
+    ['Видел мужика, который всё крушит?', 'Видел. Вежливый такой.', 'Вежливый?!', 'Сказал «ой», когда дом упал.'],
+    ['Мы с соседом помирились.', 'Как?', 'У нас теперь общая стена на двоих. Лежит.'],
+    ['Я записался на йогу.', 'И как?', 'Научился лежать с умным лицом.'],
+    ['Почему ты смотришь в небо?', 'Жду, что оттуда прилетит.', 'Что прилетит?', 'В этом городе? Уточнять страшно.'],
+    ['Сын спрашивает, откуда берутся дома.', 'И что ты сказал?', 'Что их приносит аист. Бетонный.'],
+    ['Выиграл в лотерею!', 'Сколько?!', 'Ещё один билет.'],
+    ['Ты подписан на прогноз сносов?', 'А есть такой?', 'Там одна строчка: «да».'],
+    ['Мне приснилось, что я на работе.', 'И что?', 'Проснулся — на работе. Уволят, наверное.'],
+  );
+  S.PHONE.push(
+    'Да, я дома. Нет, дом не со мной.',
+    'Алло, это доставка стен?',
+    'Не, я не сплю, это у меня голос такой, горизонтальный.',
+    'Бабуль, это не сериал, это за окном.',
+    'Я перезвоню, на меня едет диван.',
+    'Да не кричу я! Это взрывы тихие!',
+    'Паспорт? В квартире. Квартира? Ищем.',
+    'Нет, кредит мне не нужен. А каска есть?',
+    'Мам, ем. Суп. Да, ложкой. Мам, мне тридцать.',
+    'Котик, купи молока и новую входную дверь.',
+  );
+  const T = window.__npcTraits;
+  T.kind.hi.push('Ой, привет! Хочешь пирожок? Воображаемый, настоящие съели.', 'Здравствуй! Ты сегодня почти не пыльный.');
+  T.grump.hi.push('Если ты по поводу жизни — я против.', 'Стой там. Вот там. Ещё дальше.');
+  T.scared.hi.push('Я всё отдам! …А, ты просто поздороваться?', 'Мама говорила не говорить с людьми с кувалдой. Извини, мама.');
+  T.funny.hi.push('О, мой любимый стихийный бедствие!', 'Привет! Я как раз репетировал удивление. Ах!');
+  T.kind.bye.push('Пусть тебе везде будет открыто. Без взрывчатки.');
+  T.grump.bye.push('Уйди красиво. Или хотя бы быстро.');
+  T.scared.bye.push('Мы не виделись!');
+  T.funny.bye.push('Если что, я тебя не знаю, но очень уважаю.');
 })();
 </script>
 <!-- ===== ОБЩИЙ СТИЛЬ: последним, чтобы перекрыть старые ===== -->
@@ -38503,8 +39642,8 @@ kbd { display: inline-block; min-width: 24px; padding: 1px 7px; border-radius: 4
 
 /* ---------- стартовый экран ---------- */
 #start-screen { position: fixed; inset: 0; z-index: 50; display: flex; padding: 14px; overflow-y: auto; background: linear-gradient(90deg, #080d1ae8 0, #080d1aa0 38%, #080d1a00 72%); }
-.gm-start { width: min(480px, 100%); max-height: none; margin: auto 0 auto clamp(4px, 6vw, 100px); }
-.gm-start h1 { font: 400 clamp(38px, 6.4vw, 84px)/.95 var(--sign); letter-spacing: 0; text-transform: uppercase; text-shadow: 0 4px 0 #0008; margin: 0; }
+.gm-start { width: min(540px, 100%); flex: none; max-height: none; margin: auto 0 auto clamp(4px, 6vw, 100px); }
+.gm-start h1 { font: 400 clamp(32px, 5.6vw, 66px)/1 var(--sign); letter-spacing: 0; text-transform: uppercase; text-shadow: 0 4px 0 #0008; margin: 0; }
 .gm-start h1 em { font-style: normal; color: var(--yellow); }
 .gm-tape { height: 14px; width: min(360px, 80%); margin: 18px 0 16px; background: var(--tape); }
 .gm-start p { margin: 0 0 16px; max-width: 42ch; color: #dfe3ea; font: 500 16px/1.5 var(--text); }
@@ -38535,6 +39674,8 @@ kbd { display: inline-block; min-width: 24px; padding: 1px 7px; border-radius: 4
 #pockets { top: 78px; font: 500 14px/1.6 var(--text); text-shadow: var(--shadow); }
 #map { border: 4px solid #1c2840; background: #1c2840; box-shadow: 0 3px 10px #0006; }
 #keys { top: 76px; font: 500 14px var(--text); color: #fff; text-shadow: var(--shadow); }
+/* за рулём под скоростью стоит ещё «Состояние»: подсказки опускаем ниже */
+body:has(#speedometer-box:not(.hidden)) #keys { top: 128px; }
 #hud-bottom { position: fixed; bottom: 16px; right: 16px; z-index: 20; display: flex; gap: 6px; pointer-events: none; }
 .tool-slot { position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 2px solid transparent; border-radius: 10px; background: #131c31d9; color: #fff; font: 700 15px/1.2 var(--text); transition: none; }
 .tool-slot .n { font: 400 17px/1 var(--sign); }
