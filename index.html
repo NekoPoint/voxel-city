@@ -383,6 +383,31 @@ window.addEventListener('DOMContentLoaded', () => {
   };
 })();
 </script>
+<script>
+// Тени дешевле при той же картинке. Обычно Three.js делает 17 проверок тени на каждую точку экрана.
+(function () {
+  const chunk = THREE.ShaderChunk;
+  function patch(name, from, to) {
+    const next = chunk[name].replace(from, to);
+    if (next === chunk[name]) window.__log('тени', new Error('шейдер не распознан: ' + name));
+    chunk[name] = next;
+  }
+  // четыре угла согласны между собой — значит, точка целиком на свету или в тени; остальные нужны только на границе
+  patch('shadowmap_pars_fragment', 'float dy3 = dy1 / 2.0;', `float dy3 = dy1 / 2.0;
+			float corners =
+				texture2DCompare( shadowMap, shadowCoord.xy + vec2( dx0, dy0 ), shadowCoord.z ) +
+				texture2DCompare( shadowMap, shadowCoord.xy + vec2( dx1, dy0 ), shadowCoord.z ) +
+				texture2DCompare( shadowMap, shadowCoord.xy + vec2( dx0, dy1 ), shadowCoord.z ) +
+				texture2DCompare( shadowMap, shadowCoord.xy + vec2( dx1, dy1 ), shadowCoord.z );
+			if ( corners < 0.5 || corners > 3.5 ) return corners * 0.25;`);
+  // стена, отвёрнутая от солнца, и так без прямого света: тень на ней проверять незачем
+  patch(
+    'lights_fragment_begin',
+    'all( bvec2( directLight.visible, receiveShadow ) ) ? getShadow( directionalShadowMap',
+    'directLight.visible && receiveShadow && dot( geometry.normal, directLight.direction ) > 0.0 ? getShadow( directionalShadowMap',
+  );
+})();
+</script>
     <style>
 html,
 body {
@@ -1584,6 +1609,8 @@ video {
     ['clock', 'Остановить время', 'KeyP', 'Мир'],
     ['wx', 'Погода', 'KeyT', 'Мир'],
     ['radio', 'Радио', 'KeyO', 'Мир'],
+    ['say', 'Быстрая фраза', 'Enter', 'С друзьями'],
+    ['mark', 'Поставить метку', 'KeyJ', 'С друзьями'],
   ];
   const KS = (window.__keyshim = {
     ACT,
@@ -1702,6 +1729,7 @@ window.PREFS = Object.assign(
     touchSize: 100,
     touchAlpha: 70,
     touchLeft: 0, // джойстик справа
+    touchPos: null, // куда игрок передвинул кнопки
     vibro: 1,
   },
   window.IS_TOUCH ? { fpsCap: 60 } : {},
@@ -10475,7 +10503,6 @@ setTimeout(function(){$('#boot').remove()},1500);
   window.addEventListener('keydown', e => {
     if (!gameStarted || e.repeat) return;
     if (e.code === 'KeyK') save();
-    else if (e.code === 'KeyJ') load();
     else if (e.code === 'KeyT') setWx((wi + 1) % W.length);
     else if (e.code === 'KeyH') showAch();
   });
@@ -13098,7 +13125,9 @@ setTimeout(function(){$('#boot').remove()},1500);
   // Игровой цикл: ошибка в одной части больше не останавливает всю игру
   // Пока открыты настройки, компьютер или достижения (KS.lock), мир стоит на паузе
   const KS = window.__keyshim;
-  let lightsOn = true,
+  let sinceShadow = 0,
+    shadowAt = 0,
+    lightsOn = true,
     realLast = performance.now();
   window.gameStep = function (dt) {
     run('updatePlayer', () => updatePlayer(dt));
@@ -13130,7 +13159,12 @@ setTimeout(function(){$('#boot').remove()},1500);
     frameNo++;
     window.__frameTime(now - realLast);
     realLast = now;
-    if (frameNo % window.__Q.every === 0) renderer.shadowMap.needsUpdate = true; // тени не каждый кадр
+    // карта теней: не каждый кадр и не чаще 20 раз в секунду, даже если монитор быстрый
+    if (++sinceShadow >= window.__Q.every && now - shadowAt > 47) {
+      sinceShadow = 0;
+      shadowAt = now;
+      renderer.shadowMap.needsUpdate = true;
+    }
     // вместе с друзьями мир не останавливается, даже если у вас открыто окно
     const online = gameStarted && window.__world.mp.connected();
     if (online) {
@@ -13539,10 +13573,12 @@ setTimeout(function(){$('#boot').remove()},1500);
     renderer.shadowMap.autoUpdate = false;
     puddles.visible = false;
     toolGroup.visible = false;
+    window.__mirrorPass = true;
     try {
       renderer.setRenderTarget(rt);
       origRender(scene, mc);
     } finally {
+      window.__mirrorPass = false;
       renderer.setRenderTarget(cur);
       renderer.shadowMap.autoUpdate = au;
       puddles.visible = pv;
@@ -32704,6 +32740,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     }
     if (s.hp > 0) J.setHp(s.hp);
     if (Number.isInteger(s.weather)) window.__setWeather(s.weather);
+    if (s.cars) W.vehicles.clear();
     for (const v of s.cars || []) W.vehicles.spawn(v);
     selectTool(s.tool && (s.tool === 5 || window.__own(s.tool) || window.__has(s.tool)) ? s.tool : 5);
     window.__toolHud();
@@ -32802,7 +32839,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       J.stopFire();
       if (document.pointerLockElement) document.exitPointerLock();
       KS.capture = c => {
-        if (c === 'Escape' || c === 'KeyK' || c === 'KeyJ') show(false);
+        if (c === 'Escape' || c === 'KeyK') show(false);
       };
       render();
     } else {
@@ -34078,8 +34115,26 @@ setTimeout(function(){$('#boot').remove()},1500);
 #mp ul { margin: 0; padding: 0; list-style: none; }
 #mp small { line-height: 1.45; }
 #mp-chat { position: fixed; left: 16px; bottom: 214px; z-index: 20; max-width: 340px; color: #fff; font: 500 15px/1.4 var(--text); text-shadow: var(--shadow); pointer-events: none; }
-.is-touch #mp-chat { left: 14px; bottom: 170px; font-size: 13px; }
+.is-touch #mp-chat { left: calc(170px * var(--touch)); bottom: 62px; max-width: 34vw; font-size: 13px; }
+@media (orientation: portrait) { .is-touch #mp-chat { left: 14px; bottom: calc(290px * var(--touch)); max-width: 80vw; } }
 .mpn { position: fixed; left: 0; top: 0; z-index: 18; color: #fff; font: 700 14px var(--text); text-shadow: var(--shadow); pointer-events: none; white-space: nowrap; }
+
+/* приглашение на стартовом экране */
+#gm-invite { margin-bottom: 12px; }
+#gm-invite b { color: var(--yellow); }
+#gm-invite .main { width: 100%; }
+#start-screen #btn-start.second { width: 100%; background: var(--field); color: #fff; min-height: 44px !important; font-size: 16px !important; box-shadow: none !important; text-transform: none !important; }
+/* быстрые фразы и метки */
+#phrases { position: fixed; left: 50%; bottom: 120px; z-index: 48; transform: translateX(-50%); display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: min(460px, 94vw); padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+#phrases.hidden { display: none; }
+#phrases button { min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); color: #fff; font: 700 14px/1.2 var(--text); text-align: left; cursor: pointer; }
+#phrases button:hover { background: var(--yellow); color: var(--ink); }
+.is-touch #phrases { bottom: 16px; }
+.is-touch #phrases kbd { display: none; }
+#marks { position: fixed; inset: 0; z-index: 18; pointer-events: none; }
+.mark { position: absolute; left: 0; top: 0; color: var(--yellow); font: 700 14px var(--text); text-shadow: var(--shadow); white-space: nowrap; }
+.mark::after { content: ''; display: block; width: 0; margin: 3px auto 0; border: 8px solid transparent; border-top: 12px solid var(--yellow); border-bottom: 0; }
+@media (max-height: 460px) { .invited > p, .invited h1, .invited .gm-tape { display: none; } }
 </style>
 <script>
 // Плавное движение по сети. Каждый снимок несёт время отправителя; рисуем чуть в прошлом (около 0,1 с)
@@ -34177,6 +34232,7 @@ window.NetTime = (function () {
   const handlers = [];
   const onJoin = [];
   const onDrop = [];
+  const onAway = []; // сейчас чужой город заменит свой
   const text = s => String(s).slice(0, 80);
   const finite = a => a.every(Number.isFinite);
 
@@ -34336,7 +34392,7 @@ window.NetTime = (function () {
     e.textContent = line;
     const chat = $('mp-chat');
     chat.append(e);
-    while (chat.children.length > 6) chat.firstChild.remove();
+    while (chat.children.length > (window.IS_TOUCH ? 3 : 6)) chat.firstChild.remove();
     setTimeout(() => e.remove(), 12000);
   }
   function drop(id) {
@@ -34449,17 +34505,19 @@ window.NetTime = (function () {
       } else onFoot(r, m, at[3], speed, dt);
 
       place.set(r.x, r.y + 2.3, r.z).project(camera);
-      const seen = place.z < 1;
+      const seen = place.z < 1 && Math.abs(place.x) < 1.1 && Math.abs(place.y) < 1.2;
       r.tag.style.display = seen ? '' : 'none';
       if (!seen) continue;
       r.tag.style.transform = `translate(${(place.x * 0.5 + 0.5) * innerWidth}px, ${(-place.y * 0.5 + 0.5) * innerHeight}px) translate(-50%, -100%)`;
-      setText(r.tag, m.hp > 0 ? r.name : r.name + ' без сознания');
+      const line = r.lineUntil > performance.now() ? `${r.name}: ${r.line}` : r.name;
+      setText(r.tag, m.hp > 0 ? line : r.name + ' без сознания');
     }
   }
 
   // ---------- приём ----------
   function receive(m, from) {
     if (!m || typeof m !== 'object') return;
+    if (!conns.includes(from)) return; // запоздалый пакет из комнаты, которую уже покинули
     if (host && HOST_ONLY.has(m.t)) return;
     if (host && m.t === 's') from.who = m.id;
     if (m.t === 's') {
@@ -34472,6 +34530,7 @@ window.NetTime = (function () {
     } else if (m.t === 'hello') {
       if (typeof m.seed === 'string') {
         retry = 0;
+        onAway.forEach(f => f());
         if (m.seed !== CITY.seed || m.fresh) window.newCity(m.seed.slice(0, 24));
         say('Ты в городе ' + CITY.seed);
       }
@@ -34485,7 +34544,10 @@ window.NetTime = (function () {
     else if (m.t === 'pong') {
       from.ping = Math.round(performance.now() - m.at);
       drawPeople();
-    } else if (m.t === 'bye') drop(m.id);
+    } else if (m.t === 'bye') {
+      if (m.end && !host) from.finished = true; // комнату закрыли, возвращаться некуда
+      drop(m.id);
+    }
     else for (const h of handlers) h(m);
     if (host && !TO_HOST.has(m.t)) send(m, from);
   }
@@ -34545,9 +34607,9 @@ window.NetTime = (function () {
     retry = 0;
     host = false;
     if (old) setTimeout(() => old.destroy(), 200); // прощание успевает уйти
+    status = code = '';
     [...remotes.keys()].forEach(drop);
     NetTime.reset();
-    status = code = '';
     render();
   }
   function start(asHost, joinCode = '') {
@@ -34560,6 +34622,7 @@ window.NetTime = (function () {
     host = asHost;
     conns = [];
     status = 'Подключаемся';
+    if (!asHost) say('Подключаемся к комнате ' + code);
     render();
     const options = window.__peerOptions; // свой сервер знакомства, если он задан
     const mine = (peer = asHost ? new window.Peer(PREFIX + code, options) : new window.Peer(options));
@@ -34581,6 +34644,7 @@ window.NetTime = (function () {
           network: 'Нет связи с сервером. Проверьте интернет',
           'browser-incompatible': 'Этот браузер не умеет играть по сети',
         }[e.type] || 'Не получилось подключиться: ' + e.type;
+      say(status);
       mine.destroy();
       peer = null;
       code = '';
@@ -34589,6 +34653,28 @@ window.NetTime = (function () {
   }
 
   // ---------- окно ----------
+  function setName(v) {
+    name = v.trim() || 'Игрок';
+    try {
+      localStorage.setItem('vc_mpname', name);
+    } catch (e) {
+      window.__log('имя игрока', e);
+    }
+  }
+  // у игры, открытой файлом с диска, общего адреса нет: там остаётся код
+  const link = () => (/^http/.test(location.protocol) && code ? `${location.origin}${location.pathname}#room=${code}` : '');
+  async function invite(button) {
+    const url = link();
+    try {
+      if (window.IS_TOUCH && navigator.share) await navigator.share({ title: 'Воксельный город', text: 'Заходи ко мне в игру', url });
+      else {
+        await navigator.clipboard.writeText(url);
+        button.textContent = 'Ссылка скопирована';
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') button.textContent = 'Не вышло, передайте код';
+    }
+  }
   let open = false;
   const el = (tag, props, ...children) => {
     const e = Object.assign(document.createElement(tag), props);
@@ -34613,14 +34699,7 @@ window.NetTime = (function () {
     if (status) list.push(el('p', { className: 'state', textContent: status }));
     if (!peer) {
       const nick = el('input', { value: name, maxLength: 16, ariaLabel: 'Ваше имя' });
-      nick.oninput = () => {
-        name = nick.value.trim() || 'Игрок';
-        try {
-          localStorage.setItem('vc_mpname', name);
-        } catch (e) {
-          window.__log('имя игрока', e);
-        }
-      };
+      nick.oninput = () => setName(nick.value);
       const room = el('input', { placeholder: 'Код', maxLength: 8, ariaLabel: 'Код комнаты' });
       room.onkeydown = e => e.key === 'Enter' && start(false, room.value);
       list.push(
@@ -34645,6 +34724,7 @@ window.NetTime = (function () {
       };
       chat.onkeydown = e => e.key === 'Enter' && post();
       list.push(
+        link() && el('button', { className: 'main', textContent: 'Позвать друга по ссылке', onclick: e => invite(e.currentTarget) }),
         el('div', { className: 'line' }, el('b', { className: 'code', textContent: code }), copy),
         el('ul', { id: 'mp-people' }),
         el('div', { className: 'line' }, chat, el('button', { textContent: 'Отправить', onclick: post })),
@@ -34652,7 +34732,7 @@ window.NetTime = (function () {
       );
     }
     list.push(el('button', { textContent: 'Вернуться в игру', onclick: () => show(false) }));
-    box.replaceChildren(...list);
+    box.replaceChildren(...list.filter(Boolean));
     drawPeople();
   }
   function show(v) {
@@ -34729,6 +34809,11 @@ window.NetTime = (function () {
     show, start, leave, remotes, send, sendTo, handlers, onJoin, drop: onDrop, id: me,
     isHost: () => !peer || host,
     connected,
+    onAway,
+    setName,
+    name: () => name,
+    log: say,
+    link,
     status: () => status,
     code: () => code,
     peers: () => conns.length,
@@ -35106,6 +35191,7 @@ window.NetTime = (function () {
   let vn = 1,
     vt = 0,
     fullCars = 0,
+    builtAt = -1e9,
     parked = null,
     gseed = '';
   const make0 = createVoxelCar;
@@ -35171,6 +35257,8 @@ window.NetTime = (function () {
   };
   W.vehicles = {
     mine: () => cars.filter(c => c.driven && !c.wreck && !c.dead && c.vtype !== 'plane').slice(-6).map(persist),
+    /** Убрать машины, на которых ездил игрок: загрузка сохранения поставит свои */
+    clear: () => cars.filter(c => c.driven && c.vtype !== 'plane').forEach(kill),
     spawn(v) {
       const c = build(v.type, v.style, v.col, v.roof, v.variant, v.x, v.z);
       if (!c) return;
@@ -35220,8 +35308,11 @@ window.NetTime = (function () {
   function drive(dt) {
     if (!M.isHost() && gseed !== CITY.seed) {
       gseed = CITY.seed;
+      builtAt = performance.now();
+    }
+    // свой транспорт новой карты гостю не нужен; часть его город расставляет с опозданием
+    if (!M.isHost() && performance.now() - builtAt < 4000)
       for (const c of cars.slice()) if (!c.vid && player.drivingCar !== c) kill(c);
-    } // свой транспорт новой карты гостю не нужен
     for (const c of synced()) {
       if (player.drivingCar === c) {
         c.netOwner = M.id;
@@ -35279,7 +35370,7 @@ window.NetTime = (function () {
         kill(c);
       }
     } else {
-      for (const c of cars.slice()) if (c.netOwner && c.netOwner !== M.id && player.drivingCar !== c) kill(c);
+      for (const c of cars.slice()) if (c.netOwner && (c.netOwner !== M.id || !c.driven) && player.drivingCar !== c) kill(c);
       for (const c of parked || []) {
         if (!cars.includes(c)) {
           cars.push(c);
@@ -35293,6 +35384,8 @@ window.NetTime = (function () {
     }
   }
   M.drop.push(id => {
+    // машины ушедшего гостя достаются хозяину; если ушли мы сами, чужие машины уберёт park
+    if (!M.code()) return;
     for (const c of cars)
       if (c.netOwner === id) {
         c.netOwner = M.isHost() ? M.id : c.netOwner;
@@ -35507,7 +35600,8 @@ window.NetTime = (function () {
           toggle('Перевернуть обзор по вертикали', pref('invertY')),
           range('Размер кнопок', pref('touchSize'), 70, 150, 5, '%'),
           range('Заметность кнопок', pref('touchAlpha'), 20, 100, 5, '%'),
-          choice('Джойстик', pref('touchLeft'), ['Слева', 'Справа']),
+          choice('Джойстик', { get: () => PREFS.touchLeft, set: v => { window.__touchLayout.clear(); pref('touchLeft').set(v); } }, ['Слева', 'Справа']),
+          button('Расставить кнопки', () => { close(); window.__touchLayout.edit(); }),
           toggle('Вибрация', pref('vibro')),
         ]]
       : ['Мышь', () => [
@@ -35654,14 +35748,26 @@ window.NetTime = (function () {
   const usable = s => (s && s.seed && s.game && Array.isArray(s.pos) && s.pos.every(Number.isFinite) ? s : null);
   const read = () => usable(window.store.get(KEY)) || usable(window.store.get(PREV));
 
+  // ---------- в гостях ----------
+  // Город, постройки и участки там чужие. Своё запоминаем при входе и возвращаем при выходе,
+  // а заработанное в гостях остаётся.
+  let away = null;
+  mp.onAway.push(() => {
+    if (!away) away = saves.snapshot();
+  });
+  function ownWorld() {
+    const own = JSON.parse(away.game);
+    const game = Object.assign({}, G, { homes: own.homes, garden: own.garden, stalls: own.stalls });
+    const now = saves.snapshot();
+    return Object.assign({}, away, { when: now.when, game: JSON.stringify(game), hp: now.hp, tool: now.tool, ammo: now.ammo });
+  }
   let since = 0;
   let warned = false;
   function save() {
-    // у гостя мир чужой: его постройки и город не должны заменить свои
-    if (!gameStarted || window.__noSave || !mp.isHost() || window.__jobs.hp() <= 0) return false;
+    if (!gameStarted || window.__noSave || window.__jobs.hp() <= 0) return false;
     since = 0;
     const last = localStorage.getItem(KEY);
-    const ok = window.store.set(KEY, saves.snapshot());
+    const ok = window.store.set(KEY, away ? ownWorld() : saves.snapshot());
     if (ok && last) {
       try {
         localStorage.setItem(PREV, last);
@@ -35678,6 +35784,12 @@ window.NetTime = (function () {
 
   onTick('autosave', dt => {
     since += dt;
+    if (away && !mp.code()) {
+      const own = ownWorld();
+      away = null;
+      saves.restore(own);
+      window.__jobs.tell('Вы снова в своём городе ' + own.seed);
+    }
     if (PREFS.autosave && since >= PREFS.autosave) save();
   });
   // телефон может закрыть вкладку без предупреждения, поэтому пишем уже при сворачивании
@@ -35834,7 +35946,7 @@ window.NetTime = (function () {
   .is-touch #wbar { flex-direction: column; flex-wrap: nowrap; max-width: 46vw; max-height: 72vh; overflow-y: auto; touch-action: pan-y; margin-top: 56px; justify-content: flex-start; }
   .is-touch #wbar button { flex: none; min-height: 40px; }
 }
-.is-touch #gm-banner { padding-top: 22vh; }
+.is-touch #gm-banner { padding-top: 112px; }
 #touch-close { position: fixed; right: calc(12px + env(safe-area-inset-right)); top: calc(12px + env(safe-area-inset-top)); z-index: 90; min-height: 44px; padding: 0 18px; border: 0; border-radius: 4px; background: var(--red); color: #fff; font: 700 15px var(--text); }
 #touch-close.hidden { display: none; }
 .is-touch .sheet .close { visibility: hidden; }
@@ -35848,7 +35960,199 @@ window.NetTime = (function () {
   .is-touch #map { top: 134px; }
   .is-touch #gm-banner { padding-top: 220px; }
 }
+
+/* фраза и метка: видны только в игре с друзьями */
+#touch .party { position: absolute; left: 92px; top: 66px; display: flex; gap: 6px; }
+#touch .party.hidden { display: none; }
+#touch .party button { width: auto; height: 36px; padding: 0 9px; border-radius: 10px; font-size: 13px; }
+@media (orientation: portrait) { #touch .party { top: 130px; } }
+/* расстановка кнопок */
+#touch.edit { z-index: 95; background: #0a1020b0; pointer-events: auto; }
+#touch.edit button { visibility: visible !important; opacity: 1; }
+#touch.edit .party { display: flex; }
+#touch.edit .stick, #touch.edit .top, #touch.edit .context, #touch.edit .party { opacity: 1; outline: 2px dashed var(--yellow); outline-offset: 4px; pointer-events: auto; touch-action: none; }
+#touch.edit .context { min-width: 120px; min-height: 40px; }
+#touch.edit .context:empty::before { content: 'Действия рядом'; margin: auto; }
+#touch.edit .drag, #touch.edit button.drag { outline: 3px solid var(--yellow); }
+#touch-edit { position: fixed; left: 50%; top: 50%; z-index: 96; transform: translate(-50%, -50%); display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; width: min(300px, 46vw); color: #fff; font: 700 15px var(--text); text-align: center; pointer-events: none; }
+#touch-edit.hidden { display: none; }
+#touch-edit p { width: 100%; margin: 0; }
+#touch-edit button { pointer-events: auto; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); color: #fff; font: 700 14px var(--text); }
 </style>
+<script>
+// Удобства игры с друзьями: вход по ссылке, быстрые фразы и метка на местности.
+(function () {
+  const $ = id => document.getElementById(id);
+  const KS = window.__keyshim;
+  const W = window.__world;
+  const mp = W.mp;
+  const tell = window.__jobs.tell;
+  const PHRASES = ['Привет!', 'Иди сюда', 'Помоги!', 'Сносим это', 'Осторожно, взрываю', 'Поехали', 'Подожди', 'Круто!', 'Спасибо', 'Мне пора'];
+  const MARK_LIFE = 60; // секунд
+
+  // ---------- вход по ссылке …#room=КОД ----------
+  const invited = (/[#&]room=([a-z0-9]{3,8})\b/i.exec(location.hash) || [])[1];
+  const forgetLink = () => history.replaceState(null, '', location.pathname + location.search);
+  let joining = false;
+  if (invited) {
+    const room = invited.toUpperCase();
+    const start = $('btn-start');
+    start.insertAdjacentHTML('beforebegin', `
+      <div id="gm-invite">
+        <p>Друг зовёт вас в комнату <b>${room}</b></p>
+        <div class="line"><label for="join-name">Ваше имя</label><input id="join-name" maxlength="16"></div>
+        <button id="btn-join" class="main" disabled>Войти к другу</button>
+      </div>`);
+    start.closest('.gm-start').classList.add('invited');
+    start.classList.remove('main');
+    start.classList.add('second');
+    const name = $('join-name');
+    name.value = mp.name();
+    const ready = setInterval(() => {
+      if (start.disabled) return; // город ещё строится
+      clearInterval(ready);
+      $('btn-join').disabled = false;
+      if (start.textContent === 'Играть') start.textContent = 'Играть одному';
+    }, 100);
+    $('btn-join').onclick = () => {
+      mp.setName(name.value);
+      start.click();
+      joining = true;
+      mp.start(false, room);
+    };
+  }
+  // ссылку открыли в той же вкладке: страница сама не перезагрузится
+  window.addEventListener('hashchange', () => /room=/.test(location.hash) && location.reload());
+
+  // ---------- быстрые фразы ----------
+  document.body.insertAdjacentHTML('beforeend', '<div id="phrases" class="hidden" role="dialog" aria-label="Быстрые фразы"></div><div id="marks"></div>');
+  const box = $('phrases');
+  let open = false;
+  function say(i) {
+    if (!PHRASES[i]) return;
+    mp.send({ t: 'say', id: mp.id, i });
+    mp.log(mp.name() + ': ' + PHRASES[i]);
+    toggle(false);
+  }
+  function toggle(v) {
+    if (v === open) return;
+    if (v && !mp.connected()) return tell('Фразы и метки работают в игре с друзьями');
+    open = v;
+    box.classList.toggle('hidden', !v);
+    // мир не останавливаем: пока выбираешь фразу, можно ехать дальше
+    KS.capture = v
+      ? code => {
+          const n = /^(?:Digit|Numpad)(\d)$/.exec(code);
+          if (n) say((+n[1] + 9) % 10);
+          else toggle(false);
+        }
+      : null;
+  }
+  PHRASES.forEach((text, i) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<kbd>${(i + 1) % 10}</kbd> ${text}`;
+    b.onclick = () => say(i);
+    box.append(b);
+  });
+
+  // ---------- метка: куда смотрит игрок или точка на карте ----------
+  const marks = new Map(); // игрок → { x, y, z, name, left, el }
+  function drop(id) {
+    const m = marks.get(id);
+    if (!m) return;
+    m.el.remove();
+    marks.delete(id);
+    listOnMap();
+  }
+  function listOnMap() {
+    W.icons = W.icons.filter(i => i[6] !== 'mark');
+    for (const m of marks.values()) W.icons.push([m.x, m.z, '🚩', m.name, '#facc15', 1, 'mark']);
+  }
+  function put(id, name, x, y, z) {
+    drop(id);
+    const el = document.createElement('div');
+    el.className = 'mark';
+    $('marks').append(el);
+    marks.set(id, { x, y, z, name, left: MARK_LIFE, el });
+    listOnMap();
+  }
+  function share(x, y, z) {
+    put(mp.id, 'Ваша метка', x, y, z);
+    mp.send({ t: 'mark', id: mp.id, x, y, z });
+  }
+  function markHere() {
+    if (!mp.connected()) return tell('Фразы и метки работают в игре с друзьями');
+    const cell = raycastPlacement(160);
+    if (!cell) return tell('Наведите прицел на землю или здание');
+    share(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+  }
+  mp.handlers.push(m => {
+    const r = mp.remotes.get(m.id);
+    if (!r) return;
+    if (m.t === 'say' && PHRASES[m.i]) {
+      r.line = PHRASES[m.i];
+      r.lineUntil = performance.now() + 5000;
+      mp.log(r.name + ': ' + r.line);
+    } else if (m.t === 'mark' && [m.x, m.y, m.z].every(Number.isFinite)) {
+      put(m.id, r.name, m.x, m.y, m.z);
+      mp.log(r.name + ' ставит метку');
+    }
+  });
+  mp.drop.push(drop);
+
+  const at = new THREE.Vector3();
+  function draw() {
+    for (const m of marks.values()) {
+      at.set(m.x, m.y + 1, m.z).project(camera);
+      const behind = at.z > 1;
+      let x = behind ? -at.x : at.x;
+      let y = behind ? -1 : at.y; // метка за спиной прижимается к нижнему краю
+      x = Math.max(-0.88, Math.min(0.88, x));
+      y = Math.max(-0.7, Math.min(0.7, y));
+      m.el.style.transform = `translate(${(x * 0.5 + 0.5) * innerWidth}px, ${(-y * 0.5 + 0.5) * innerHeight}px) translate(-50%, -100%)`;
+      setText(m.el, `${m.name}, ${Math.round(Math.hypot(m.x - player.pos.x, m.z - player.pos.z))} м`);
+    }
+  }
+  onTick('party', dt => {
+    if (joining && !mp.code()) {
+      joining = false;
+      forgetLink(); // вышли или комнаты уже нет: обновление страницы не должно звать туда снова
+    }
+    if (!mp.code()) [...marks.keys()].forEach(drop);
+    for (const [id, m] of [...marks]) if ((m.left -= dt) <= 0) drop(id);
+    draw();
+  });
+
+  W.onOpen.push(() => {
+    const bar = $('wbar');
+    const add = (text, f) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.onclick = f;
+      bar.prepend(b);
+    };
+    const go = (x, z) => () => {
+      W.setWay([x, z]);
+      W.redraw();
+    };
+    for (const [id, m] of marks) if (id !== mp.id) add('Маршрут к метке: ' + m.name, go(m.x, m.z));
+    if (mp.connected())
+      add('Показать точку друзьям', () => {
+        const way = W.way();
+        if (!way) return tell('Сначала нажмите на карту, чтобы поставить точку');
+        share(way[0], 1, way[1]);
+        W.redraw();
+      });
+  });
+
+  window.addEventListener('keydown', e => {
+    if (e.repeat || !gameStarted || KS.lock || inventoryOpen) return;
+    if (e.code === 'Enter') toggle(true);
+    else if (e.code === 'KeyJ') markHere();
+  });
+  window.__party = { marks, toggle, markHere, PHRASES };
+})();
+</script>
 <script>
 // Сенсорное управление. Кнопки нажимают те же клавиши и мышь, что и на компьютере,
 // поэтому на телефоне доступно всё, что есть в игре, без отдельной логики.
@@ -35862,6 +36166,7 @@ window.NetTime = (function () {
     <div id="touch" class="hidden">
       <div class="stick"><i></i></div>
       <div class="top"><button data-key="Tab">Меню</button><button data-key="KeyM">Карта</button><button data-key="KeyE">Вещи</button><button data-key="KeyV">Камера</button></div>
+      <div class="party hidden"><button data-key="Enter">Фраза</button><button data-key="KeyJ">Метка</button></div>
       <div class="context"></div>
       <div class="pad">
         <button id="t-car" data-key="KeyF">Сесть</button><button id="t-alt" data-mouse="2">Блок</button><span></span>
@@ -36009,18 +36314,20 @@ window.NetTime = (function () {
   // окна ставят игру на паузу, поэтому видимость кнопок следим по таймеру, а не по кадрам игры
   let wasPlaying = false;
   setInterval(() => {
+    if (window.__touchEditing) return;
     const windowOpen = KS.lock || !!KS.capture || inventoryOpen;
     const playing = gameStarted && !windowOpen;
     if (playing !== wasPlaying) {
       wasPlaying = playing;
       if (!playing) dropAll();
-      root.classList.toggle('hidden', !playing);
     }
+    root.classList.toggle('hidden', !playing);
     $('touch-close').classList.toggle('hidden', !gameStarted || !windowOpen);
   }, 120);
   onTick('touch', dt => {
     if ((wait -= dt) > 0) return;
     wait = 0.15;
+    root.querySelector('.party').classList.toggle('hidden', !window.__world.mp.connected());
     refresh();
   });
 
@@ -36039,6 +36346,157 @@ window.NetTime = (function () {
       .then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape'))
       .catch(e => window.__log('полный экран', e));
   });
+})();
+</script>
+<script>
+// Расстановка экранных кнопок: каждую можно перетащить. Хранится сдвиг от обычного места в долях экрана,
+// отдельно для горизонтального и вертикального положения телефона.
+(function () {
+  if (!window.IS_TOUCH) return;
+  const $ = id => document.getElementById(id);
+  const KS = window.__keyshim;
+  const root = $('touch');
+  const PARTS = {
+    stick: '.stick', hit: '#t-hit', jump: '#t-jump', alt: '#t-alt', car: '#t-car',
+    top: '.top', context: '.context', party: '.party',
+  };
+  const part = id => root.querySelector(PARTS[id]);
+  const side = () => (innerWidth > innerHeight ? 'wide' : 'tall');
+  const shifts = () => (PREFS.touchPos && PREFS.touchPos[side()]) || {};
+
+  function apply() {
+    const now = shifts();
+    for (const id in PARTS) {
+      const [x, y] = now[id] || [0, 0];
+      part(id).style.translate = x || y ? `${x * innerWidth}px ${y * innerHeight}px` : '';
+    }
+  }
+  function store(id, shift) {
+    const all = PREFS.touchPos || (PREFS.touchPos = {});
+    (all[side()] || (all[side()] = {}))[id] = shift;
+  }
+
+  // ---------- режим расстановки ----------
+  document.body.insertAdjacentHTML('beforeend', `
+    <div id="touch-edit" class="hidden">
+      <p>Перетащите кнопки, куда удобно</p>
+      <button data-a="reset">Вернуть как было</button><button data-a="done" class="main">Готово</button>
+    </div>`);
+  let editing = false;
+  let drag = null;
+  function edit(on) {
+    editing = on;
+    window.__touchEditing = on;
+    KS.lock = on;
+    root.classList.toggle('edit', on);
+    root.classList.toggle('hidden', !on);
+    $('touch-edit').classList.toggle('hidden', !on);
+    if (!on) window.savePrefs();
+  }
+  const limit = (v, low, high) => Math.max(low, Math.min(Math.max(low, high), v));
+  root.addEventListener('pointerdown', e => {
+    if (!editing) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const id = Object.keys(PARTS).find(k => part(k).contains(e.target));
+    if (!id || drag) return;
+    const [x, y] = shifts()[id] || [0, 0];
+    const box = part(id).getBoundingClientRect();
+    drag = { id, pointer: e.pointerId, fromX: e.clientX, fromY: e.clientY, x: x * innerWidth, y: y * innerHeight, box };
+    part(id).classList.add('drag');
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const { box } = drag;
+    // целиком за край экрана кнопку не увести
+    const dx = limit(e.clientX - drag.fromX, 4 - box.left, innerWidth - 4 - box.right);
+    const dy = limit(e.clientY - drag.fromY, 4 - box.top, innerHeight - 4 - box.bottom);
+    store(drag.id, [(drag.x + dx) / innerWidth, (drag.y + dy) / innerHeight]);
+    apply();
+  });
+  const drop = e => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    part(drag.id).classList.remove('drag');
+    drag = null;
+  };
+  window.addEventListener('pointerup', drop);
+  window.addEventListener('pointercancel', drop);
+  $('touch-edit').addEventListener('click', e => {
+    const action = e.target.dataset.a;
+    if (action === 'done') edit(false);
+    else if (action === 'reset') {
+      if (PREFS.touchPos) delete PREFS.touchPos[side()];
+      apply();
+    }
+  });
+
+  window.addEventListener('resize', apply);
+  window.__touchLayout = { apply, edit: () => edit(true), clear() { PREFS.touchPos = null; apply(); } };
+  apply();
+})();
+</script>
+<script>
+// Что не рисовать. Three.js проверяет только «в кадре или нет» и каждый раз заново считает сферу объекта.
+// Здесь сфера запоминается, пока объект стоит, а то, что на экране меньше пары точек, пропускается:
+// зеркала дальних машин и ладони прохожих за квартал всё равно не видно, а рисовать их стоит как целый дом.
+(function () {
+  const MAIN = 1.6; // радиус в точках экрана, меньше которого объект не рисуется
+  const SHADOW = 9; // тени и отражения мелочи пропадают раньше
+  const MIRROR = 8;
+  const proto = THREE.Frustum.prototype;
+  const base = proto.intersectsObject;
+  const eye = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  let active = false; // только кадр игры: значки инвентаря рисуются другой камерой
+  let perPoint = 0; // какую долю расстояния занимает одна точка экрана
+
+  function sphereOf(o) {
+    const g = o.geometry;
+    if (g.boundingSphere === null) g.computeBoundingSphere();
+    const s = g.boundingSphere;
+    const e = o.matrixWorld.elements;
+    const c = o._sphere || (o._sphere = { source: null });
+    if (
+      c.source !== s || c.version !== o._worldVersion || c.radius !== s.radius ||
+      c.sx !== s.center.x || c.sy !== s.center.y || c.sz !== s.center.z ||
+      c.tx !== e[12] || c.ty !== e[13] || c.tz !== e[14]
+    ) {
+      c.source = s;
+      c.version = o._worldVersion;
+      c.radius = s.radius;
+      c.sx = s.center.x; c.sy = s.center.y; c.sz = s.center.z;
+      c.tx = e[12]; c.ty = e[13]; c.tz = e[14];
+      center.copy(s.center).applyMatrix4(o.matrixWorld);
+      c.x = center.x; c.y = center.y; c.z = center.z;
+      c.r = s.radius * o.matrixWorld.getMaxScaleOnAxis();
+    }
+    return c;
+  }
+
+  proto.intersectsObject = function (o) {
+    if (!active) return base.call(this, o);
+    const c = sphereOf(o);
+    const points = this === sunLight.shadow.getFrustum() ? SHADOW : window.__mirrorPass ? MIRROR : MAIN;
+    const dx = c.x - eye.x;
+    const dy = c.y - eye.y;
+    const dz = c.z - eye.z;
+    const least = points * perPoint;
+    if (c.r * c.r < (dx * dx + dy * dy + dz * dz) * least * least) return false;
+    for (const p of this.planes) if (p.normal.x * c.x + p.normal.y * c.y + p.normal.z * c.z + p.constant < -c.r) return false;
+    return true;
+  };
+
+  const render = window.__renderFrame;
+  window.__renderFrame = function () {
+    eye.setFromMatrixPosition(camera.matrixWorld);
+    perPoint = (2 * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(400, innerHeight);
+    active = !window.__noCull;
+    try {
+      render();
+    } finally {
+      active = false;
+    }
+  };
 })();
 </script>
 <!-- ===== ОБЩИЙ СТИЛЬ: последним, чтобы перекрыть старые ===== -->
