@@ -172,7 +172,7 @@ window.addEventListener('DOMContentLoaded', () => {
       peds: 14,
       lite: 0,
       aa: 1,
-      every: 3,
+      every: 1,
       refl: 2,
       rain: 2,
       inside: 44,
@@ -190,7 +190,7 @@ window.addEventListener('DOMContentLoaded', () => {
       peds: 18,
       lite: 0,
       aa: 1,
-      every: 3,
+      every: 1,
       refl: 2,
       rain: 2,
       inside: 52,
@@ -2139,7 +2139,7 @@ voxelTiles.format = THREE.RGBAFormat;
 voxelTiles.magFilter = THREE.NearestFilter;
 voxelTiles.minFilter = THREE.NearestMipmapLinearFilter;
 voxelTiles.generateMipmaps = true;
-voxelTiles.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+voxelTiles.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
 voxelTiles.needsUpdate = true;
 function setVoxelTile(type, canvas) {
   const src = canvas.getContext('2d').getImageData(0, 0, TILE, TILE).data,
@@ -2818,16 +2818,44 @@ function surfaceAt(x, z, y) {
 }
 
 // Машина едет по рампам и крышам, прыгает и падает
+// Посадка на четыре колеса: высота и оба наклона — по земле под каждым из них
+const WHEEL_X = 1.15,
+  WHEEL_Z = 1.75;
+function fitGround(x, z, yaw, y) {
+  const s = Math.sin(yaw),
+    c = Math.cos(yaw),
+    g = surfaceAt(x, z, y),
+    near = Math.abs(x) > 120 || Math.abs(z) > 120 ? 2.2 : 1.1;
+  const h = [],
+    tilt = [];
+  for (const [lx, lz] of [
+    [WHEEL_X, WHEEL_Z],
+    [-WHEEL_X, WHEEL_Z],
+    [WHEEL_X, -WHEEL_Z],
+    [-WHEEL_X, -WHEEL_Z],
+  ]) {
+    const v = surfaceAt(x + c * lx + s * lz, z + c * lz - s * lx, y);
+    // стена выше колёс и обрыв под ними наклон не задают
+    h.push(v - g > near ? g : Math.max(v, g - near));
+    tilt.push(Math.abs(v - g) > near ? g : v);
+  }
+  const limit = a => Math.max(-0.6, Math.min(0.6, a));
+  return {
+    // под днищем бугор — машина лежит на нём, а не проваливается
+    y: Math.max((h[0] + h[1] + h[2] + h[3]) / 4, g - 0.3),
+    pitch: limit(Math.atan2((tilt[0] + tilt[1] - tilt[2] - tilt[3]) / 2, WHEEL_Z * 2)),
+    roll: limit(Math.atan2((tilt[0] + tilt[2] - tilt[1] - tilt[3]) / 2, WHEEL_X * 2)),
+  };
+}
 function settleCar(car, dt) {
   const p = car.mesh.position,
-    rot = car.mesh.rotation,
-    s = Math.sin(rot.y),
-    c = Math.cos(rot.y);
+    rot = car.mesh.rotation;
   car.y = car.y || 0;
   car.vy = car.vy || 0;
-  const g = surfaceAt(p.x, p.z, car.y);
-  let slope = 0;
-  const hills = Math.abs(p.x) > 120 || Math.abs(p.z) > 120;
+  const fit = fitGround(p.x, p.z, rot.y, car.y),
+    g = fit.y;
+  let slope = 0,
+    roll = 0;
   // где машина оказалась бы по инерции: если земля ушла ниже, колёса отрываются и она летит
   const up = Math.min(car.vy, Math.abs(car.speed) * 0.75);
   const free = car.y + up * dt - 11 * dt * dt;
@@ -2842,10 +2870,8 @@ function settleCar(car, dt) {
     car.vy += (climb - car.vy) * Math.min(1, 14 * dt);
     car.y = g;
     car.air = false;
-    const hf = surfaceAt(p.x + s * 1.7, p.z + c * 1.7, car.y),
-      hr = surfaceAt(p.x - s * 1.7, p.z - c * 1.7, car.y);
-    const near = hills ? 3.5 : 1.3;
-    slope = Math.atan2((Math.abs(hf - g) < near ? hf : g) - (Math.abs(hr - g) < near ? hr : g), 3.4);
+    slope = fit.pitch;
+    roll = fit.roll;
   } else {
     if (!car.air) {
       car.air = true;
@@ -2857,8 +2883,61 @@ function settleCar(car, dt) {
   }
   rot.order = 'YXZ';
   rot.x += (-slope - rot.x) * Math.min(1, 10 * dt);
+  rot.z += (roll - rot.z) * Math.min(1, 10 * dt);
   p.y = car.y;
 }
+
+// Подвеска: каждое колесо дотягивается до земли под собой
+const wheelAt = new THREE.Vector3();
+function suspend(car, dt) {
+  if (!car.wheels || car.wheels.length !== 4) return;
+  car.mesh.updateMatrixWorld();
+  const k = Math.min(1, 16 * dt);
+  for (const w of car.wheels) {
+    if (w.userData.y0 === undefined) w.userData.y0 = w.position.y;
+    let want = w.userData.y0;
+    if (!car.air) {
+      wheelAt.set(w.position.x, w.userData.y0, w.position.z).applyMatrix4(w.parent.matrixWorld);
+      const gap = wheelAt.y - w.userData.y0 - surfaceAt(wheelAt.x, wheelAt.z, wheelAt.y);
+      if (Math.abs(gap) < 0.9) want -= Math.max(-0.3, Math.min(0.4, gap));
+    }
+    w.position.y += (want - w.position.y) * k;
+  }
+}
+onTick('cars-wheels', function (dt) {
+  for (const list of [cars, window.__tc || []])
+    for (const car of list)
+      if (
+        !car.vtype &&
+        car.mesh.visible &&
+        Math.abs(car.mesh.position.x - player.pos.x) < 90 &&
+        Math.abs(car.mesh.position.z - player.pos.z) < 90
+      )
+        suspend(car, dt);
+});
+
+// Брошенные и только что выданные машины тоже садятся на землю (и падают, если её из-под них выбили)
+onTick('cars-rest', function (dt) {
+  for (const car of cars) {
+    if (car === player.drivingCar || car.vtype || !car.mesh.visible) continue;
+    const p = car.mesh.position,
+      rot = car.mesh.rotation;
+    if (Math.abs(p.x - player.pos.x) > 140 || Math.abs(p.z - player.pos.z) > 140) continue;
+    rot.order = 'YXZ';
+    const fit = fitGround(p.x, p.z, rot.y, car.y || 0);
+    let y = car.y || 0;
+    if (y > fit.y + 0.05) {
+      car.vy = (car.vy || 0) - 22 * dt;
+      y = Math.max(fit.y, y + car.vy * dt);
+    } else {
+      y = fit.y;
+      car.vy = 0;
+    }
+    car.y = p.y = y;
+    rot.x = -fit.pitch;
+    rot.z = fit.roll;
+  }
+});
 
 // --- СИСТЕМА ФИЗИЧЕСКИХ ОБЛОМКОВ И ВЗРЫВОВ ---
 const MAX_DEBRIS = 1400;
@@ -6553,8 +6632,8 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
           float fade = 1.0 - smoothstep(45.0, 130.0, distance(vBlk.xz, cameraPosition.xz));
           vec2 cell = floor(vBlk.xz), f = fract(vBlk.xz);
           float k = (blkHash(floor(vBlk.xz * 2.0)) - 0.5) * 0.3 * fade;
-          k += (blkHash(cell) - 0.5) * 0.2 + (mod(cell.x + cell.y, 2.0) - 0.5) * 0.17 * fade;
-          k -= (step(f.x, 0.045) + step(f.y, 0.045)) * 0.07 * fade;
+          k += (blkHash(cell) - 0.5) * 0.05;
+          k -= (step(f.x, 0.03) + step(f.y, 0.03)) * 0.03 * fade;
           float steep = 1.0 - smoothstep(0.96, 0.995, vFlat);
           k -= steep * step(fract(vBlk.y * 1.25), 0.16) * 0.22;
           diffuseColor.rgb *= 1.0 + k * ${strength};
@@ -6614,7 +6693,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
               steep = ss(0.86, 0.66, ny);
             for (let i = 0; i < 3; i++) {
               const g = c[0][i] + (c[1][i] - c[0][i]) * noise(x / 34, z / 34, 77);
-              col[i] = Math.round(cl((g + (c[2][i] - g) * steep) * (0.94 + m * 0.1), 0, 1) * 255);
+              col[i] = Math.round(cl((g + (c[2][i] - g) * steep) * (0.978 + m * 0.035), 0, 1) * 255);
             }
             [p, r, s].forEach(w => {
               P.push(...w);
@@ -8474,6 +8553,10 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     });
   }
 
+  const lightDir = new THREE.Vector3(),
+    lightX = new THREE.Vector3(),
+    lightY = new THREE.Vector3(),
+    lightSnap = new THREE.Vector3();
   function tick(dt) {
     if (auto) tod = (tod + dt / DAY_LEN) % 1;
     const a = (tod - 0.25) * Math.PI * 2,
@@ -8499,6 +8582,20 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
       tg = sunLight.target.position,
       lh = Math.max(0.15, Math.abs(elev));
     sunLight.position.set(tg.x + (up ? sd.x : -sd.x) * 80, lh * 80, tg.z + (up ? sd.z : -sd.z) * 80);
+    // прямоугольник теней сдвигается только целыми точками карты, иначе края теней дрожат на ходу
+    lightDir.copy(sunLight.position).sub(tg).normalize();
+    lightX.set(0, 1, 0).cross(lightDir).normalize();
+    lightY.copy(lightDir).cross(lightX);
+    const texel = 110 / sunLight.shadow.mapSize.x,
+      offX = tg.dot(lightX),
+      offY = tg.dot(lightY);
+    lightSnap
+      .copy(lightX)
+      .multiplyScalar(Math.round(offX / texel) * texel - offX)
+      .addScaledVector(lightY, Math.round(offY / texel) * texel - offY);
+    tg.add(lightSnap);
+    sunLight.position.add(lightSnap);
+    sunLight.target.updateMatrixWorld();
     sunLight.color.copy(up ? cSunD : cSunN).lerp(cTwSun, up ? tw * 0.8 : 0);
     sunLight.intensity = up ? Math.max(1.02 * Math.min(1, elev * 3.5), 0.25 * t) : 0.25 * t;
 
@@ -13333,8 +13430,8 @@ setTimeout(function(){$('#boot').remove()},1500);
     frameNo++;
     window.__frameTime(now - realLast);
     realLast = now;
-    // карта теней: не каждый кадр и не чаще 20 раз в секунду, даже если монитор быстрый
-    if (++sinceShadow >= window.__Q.every && now - shadowAt > 47) {
+    // карта теней: на высоких уровнях каждый кадр (без рывков), на слабых — не чаще 20 раз в секунду
+    if (++sinceShadow >= window.__Q.every && (window.__Q.every < 2 || now - shadowAt > 47)) {
       sinceShadow = 0;
       shadowAt = now;
       renderer.shadowMap.needsUpdate = true;
@@ -26798,15 +26895,13 @@ setTimeout(function(){$('#boot').remove()},1500);
   function ground(c, dt) {
     const m = c.mesh,
       p = m.position,
-      s = Math.sin(m.rotation.y),
-      t = Math.cos(m.rotation.y),
-      g = surfaceAt(p.x, p.z, c.y || 0);
+      fit = fitGround(p.x, p.z, m.rotation.y, c.y || 0),
+      g = fit.y;
     c.y = Math.abs(g - (c.y || 0)) < 1.2 ? g : c.y + cl(g - c.y, -14 * dt, 9 * dt);
     p.y = c.y;
     m.rotation.order = 'YXZ';
-    const hf = surfaceAt(p.x + s * 1.7, p.z + t * 1.7, c.y),
-      hr = surfaceAt(p.x - s * 1.7, p.z - t * 1.7, c.y);
-    m.rotation.x += (-cl((hf - hr) / 3.4, -0.6, 0.6) - m.rotation.x) * Math.min(1, 9 * dt);
+    m.rotation.x += (-fit.pitch - m.rotation.x) * Math.min(1, 9 * dt);
+    m.rotation.z += (fit.roll - m.rotation.z) * Math.min(1, 9 * dt);
   }
   // свободная езда к цели: полиция и банды вне сетки улиц
   function free(c, tx, tz, vmax, dt) {
@@ -29326,6 +29421,58 @@ setTimeout(function(){$('#boot').remove()},1500);
   };
   const byes = [];
   const left = f => ev.men.filter(p => p.fac === f && up1(p)).length;
+  function heliFalling(dt) {
+    const f = ev.fall,
+      g = ev.g;
+    f.t += dt;
+    const k = Math.min(1, f.t / 6.5);
+    g.position.lerpVectors(f.from, f.to, k);
+    g.position.y = f.to.y + (f.from.y - f.to.y) * (1 - k * k);
+    g.rotation.set(0.12 + Math.sin(f.t * 3) * 0.3 * (1 - k), f.spin + f.t * f.t * 0.7, 0.25 + Math.sin(f.t * 4.3) * 0.35 * (1 - k));
+    if (Math.random() < dt * 22)
+      dustPuff(
+        g.position.x + rr(-0.6, 0.6),
+        g.position.y + 0.8,
+        g.position.z + rr(-0.6, 0.6),
+        pick([0x292524, 0x57534e, 0xf97316]),
+        rr(0.7, 1.4),
+        rr(-1, 1),
+        2,
+        rr(-1, 1),
+        1.8,
+      );
+    if (k < 1) return;
+    ev.fall = null;
+    ev.t = 0;
+    triggerExplosion(f.to.clone(), 4.2);
+    J.tell('🚁 Вертолёт упал. Груз ещё никто не забрал');
+    heliLanded(ev.x, ev.z);
+  }
+  function heliLanded(x, z) {
+      ev.crate = W.crate(x + 3.4, z + 1.5, 'Забрать груз с вертолёта', () => {
+        const n = ri(20, 45) * 10;
+        AM.rock += 3;
+        window.__ammoSave();
+        if (G.smg) G.bullets += 150;
+        window.__toolHud();
+        J.earn(n, 15);
+        J.banner('ГРУЗ ТВОЙ', '+$' + n + ', ракеты и патроны', false, 3);
+        if (ev && ev.k === 'heli') ev.got = 1;
+      });
+      const lk = () => {
+        const k = window.randomLook();
+        k.style = 'vest';
+        k.hat = 'helmet';
+        k.hatC = 0x4d5b2f;
+        k.top = 0x4d5b2f;
+        k.legs = 0x3b4526;
+        k.angry = true;
+        return k;
+      };
+      for (let i = 0; i < 2; i++)
+        ev.men.push(fighter(x - 3 + i * 2, z + 4, 'army', 'gun', lk(), { hp: 3, guard: 14, nick: 'Солдат' }));
+  }
+  window.__streetEvent = k => (E[k](), ev);
   const E = {
     fight2() {
       const s = sidewalk(26, 58);
@@ -29517,32 +29664,13 @@ setTimeout(function(){$('#boot').remove()},1500);
       const y = window.__outH(x, z),
         g = new THREE.Group();
       window.__heliModel(g, 1);
-      g.rotation.set(0.12, rr(0, 6), 0.25);
-      g.position.set(x, y + 1.1, z);
+      // подбитая машина заходит с высоты, крутится и дымит
+      const a = rr(0, 6.28),
+        from = new THREE.Vector3(x + Math.sin(a) * 55, y + 62, z + Math.cos(a) * 55);
+      g.position.copy(from);
       scene.add(g);
-      evStart('heli', x, z, '🚁', 'Упал военный вертолёт. Груз ещё никто не забрал', { g, m3: 1 });
-      ev.crate = W.crate(x + 3.4, z + 1.5, 'Забрать груз с вертолёта', () => {
-        const n = ri(20, 45) * 10;
-        AM.rock += 3;
-        window.__ammoSave();
-        if (G.smg) G.bullets += 150;
-        window.__toolHud();
-        J.earn(n, 15);
-        J.banner('ГРУЗ ТВОЙ', '+$' + n + ', ракеты и патроны', false, 3);
-        if (ev && ev.k === 'heli') ev.got = 1;
-      });
-      const lk = () => {
-        const k = window.randomLook();
-        k.style = 'vest';
-        k.hat = 'helmet';
-        k.hatC = 0x4d5b2f;
-        k.top = 0x4d5b2f;
-        k.legs = 0x3b4526;
-        k.angry = true;
-        return k;
-      };
-      for (let i = 0; i < 2; i++)
-        ev.men.push(fighter(x - 3 + i * 2, z + 4, 'army', 'gun', lk(), { hp: 3, guard: 14, nick: 'Солдат' }));
+      evStart('heli', x, z, '🚁', 'Военный вертолёт подбит и падает! Смотри в небо', { g, m3: 1 });
+      ev.fall = { t: 0, from, to: new THREE.Vector3(x, y + 1.1, z), spin: rr(0, 6) };
     },
     camp() {
       let x,
@@ -29727,6 +29855,8 @@ setTimeout(function(){$('#boot').remove()},1500);
         if (w) say(w, pick(['Есть ещё вопросы?', 'Фух. Размялся.']), 3);
         evEnd();
       }
+    } else if (ev.k === 'heli' && ev.fall) {
+      heliFalling(dt);
     } else if (ev.k === 'heli' || ev.k === 'camp') {
       if (ev.g && Math.random() < dt * 9 && d < 160)
         dustPuff(
@@ -34853,6 +34983,18 @@ window.NetTime = (function () {
       j.armR.rotation.x = -2.2 * Math.sin((Math.PI * Math.max(0, r.swing)) / 0.3);
     }
   }
+  // друг в машине: за рулём или на соседнем сиденье
+  function inCar(r, car, seat) {
+    const { j, g } = r.h,
+      S = window.__seats;
+    window.walkHuman(j, 0, 0);
+    S.at(car, seat, -S.SEAT.down, g.position);
+    g.rotation.set(0, car.mesh.rotation.y, 0, 'YXZ');
+    j.torso.rotation.x = 0;
+    j.legL.rotation.x = j.legR.rotation.x = -1.5;
+    j.shinL.rotation.x = j.shinR.rotation.x = 1.5;
+    j.armL.rotation.x = j.armR.rotation.x = -0.9;
+  }
   function drawRemotes(dt) {
     for (const [id, r] of remotes) {
       if (performance.now() - r.seen > 15000) {
@@ -34866,10 +35008,13 @@ window.NetTime = (function () {
       const oz = r.z;
       [r.x, r.y, r.z] = at;
       const speed = Math.hypot(r.x - ox, r.z - oz) / Math.max(dt, 0.001);
-      const v = m.vid && cars.find(c => c.vid === m.vid);
-      hold(r, m.vid ? 0 : m.tool);
-      r.h.g.visible = !m.vid || (m.bike && !!v);
-      if (m.vid) {
+      const id2 = m.vid || m.pas,
+        v = id2 && cars.find(c => c.vid === id2),
+        car = v && !m.bike && !v.vtype;
+      hold(r, id2 ? 0 : m.tool);
+      r.h.g.visible = !id2 || (!!v && (m.bike || car));
+      if (car) inCar(r, v, window.__seats.SEAT[m.vid ? 'driver' : 'mate']);
+      else if (id2) {
         if (m.bike && v) rideBike(r, v);
       } else onFoot(r, m, at[3], speed, dt);
 
@@ -35138,7 +35283,7 @@ window.NetTime = (function () {
     send({
       t: 's', id: me, name, ts: performance.now(),
       x: r3(player.pos.x), y: r3(player.pos.y - 1.75), z: r3(player.pos.z), yaw: r3(player.yaw),
-      vid: (c && c.vid) || '', bike: !!(c && c.vtype === 'bike'),
+      vid: (c && c.vid) || '', pas: (player.riding && player.riding.vid) || '', bike: !!(c && c.vtype === 'bike'),
       tool: player.currentTool, sit: !!window.__sitting(), hp: J.hp(),
     });
   }
@@ -39544,6 +39689,83 @@ window.NetTime = (function () {
   T.grump.bye.push('Уйди красиво. Или хотя бы быстро.');
   T.scared.bye.push('Мы не виделись!');
   T.funny.bye.push('Если что, я тебя не знаю, но очень уважаю.');
+})();
+</script>
+<script>
+// Вдвоём в одной машине: если друг за рулём, F сажает рядом пассажиром.
+(function () {
+  const W = window.__world;
+  // где сидят: водитель слева, пассажир справа (в координатах машины), и насколько опущен человек
+  const SEAT = { driver: [0.55, -0.1], mate: [-0.55, -0.1], down: 0.3, eye: 1.55 };
+  const at = (car, [lx, lz], y, out = new THREE.Vector3()) => {
+    const p = car.mesh.position,
+      a = car.mesh.rotation.y;
+    return out.set(p.x + Math.cos(a) * lx + Math.sin(a) * lz, p.y + y, p.z - Math.sin(a) * lx + Math.cos(a) * lz);
+  };
+  // кто из друзей сейчас за рулём этой машины
+  const driverOf = car => car.vid && [...W.mp.remotes.values()].find(r => r.to && r.to.vid === car.vid);
+  // занятая другом машина рядом
+  function taken() {
+    if (player.drivingCar || player.riding || !W.mp.connected()) return null;
+    let best = null,
+      d = 5;
+    for (const c of cars) {
+      if (c.wreck || c.vtype) continue;
+      const k = player.pos.distanceTo(c.mesh.position);
+      if (k < d) {
+        d = k;
+        best = c;
+      }
+    }
+    return best && driverOf(best) ? best : null;
+  }
+  function board(car) {
+    player.riding = car;
+    player.yaw = car.mesh.rotation.y + Math.PI;
+    player.pitch = -0.1;
+    J.tell('🚗 Ты пассажир. Крути головой мышью, F — выйти');
+  }
+  function leave() {
+    const car = player.riding;
+    player.riding = null;
+    const exits = [-2.8, 2.8].map(side => at(car, [side, 0], 1.75));
+    player.pos.copy(exits.find(p => !playerCollides(p)) || exits[0]);
+    player.vel.set(0, 0, 0);
+  }
+  const J = window.__jobs;
+  const toggle = toggleVehicleInteraction;
+  toggleVehicleInteraction = function () {
+    if (player.riding) return leave();
+    const car = taken();
+    if (car) return board(car);
+    toggle();
+  };
+  const update = updatePlayer;
+  updatePlayer = function (dt) {
+    update(dt);
+    const car = player.riding,
+      label = document.getElementById('interaction-text');
+    if (!car) {
+      if (label && taken()) setText(label, 'Сесть пассажиром');
+      return;
+    }
+    if (!cars.includes(car) || car.wreck) return leave();
+    at(car, SEAT.mate, SEAT.eye, player.pos);
+    player.vel.set(0, 0, 0);
+    player.onGround = true;
+    // вид сзади, как у водителя: мышью крутишь вокруг машины
+    const mid = car.mesh.position,
+      flat = Math.cos(player.pitch);
+    camera.position.set(
+      mid.x + Math.sin(player.yaw) * flat * 9,
+      Math.max(mid.y + 0.8, mid.y + 2.4 - Math.sin(player.pitch) * 9),
+      mid.z + Math.cos(player.yaw) * flat * 9,
+    );
+    camera.lookAt(mid.x, mid.y + 1.6, mid.z);
+    toolGroup.visible = characterGroup.visible = false;
+    if (label) setText(label, 'Выйти из машины');
+  };
+  window.__seats = { SEAT, at };
 })();
 </script>
 <!-- ===== ОБЩИЙ СТИЛЬ: последним, чтобы перекрыть старые ===== -->
