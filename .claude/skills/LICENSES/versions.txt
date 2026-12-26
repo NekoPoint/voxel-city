@@ -1,3 +1,4 @@
 threejs-game-skills def2d5b
 threejs-skills 9dd1234
 awesome-gamedev-agent-skills 2edd54a
+awesome-gamedev-agent-skills (вторая установка) 2edd54a
