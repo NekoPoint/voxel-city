@@ -13733,6 +13733,9 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
   // Сидение: камера плавно переезжает на место, тело остаётся стоять рядом
   let sit = null;
   window.__sitting = () => !!sit;
+  /** Где сидит герой: место глаз и поворот сиденья. Друзья сажают туда его фигуру */
+  window.__seat = () => (sit ? [sit.w.x, sit.w.y, sit.w.z, sit.yaw].map(v => Math.round(v * 1000) / 1000) : 0);
+  window.__setPower = setPower;
   window.__sitDown = (m, seats) => sitDown(m, { seats });
   const MOVE = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown'];
   function sitDown(m, a) {
@@ -13747,7 +13750,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
         best = { w, f: s[3] };
       }
     });
-    sit = { m, w: best.w, t: 0 };
+    sit = { m, w: best.w, t: 0, yaw: m.rotation.y + (best.f === 'f' ? Math.PI : 0) };
     player.cameraMode = 'first';
     player.yaw = m.rotation.y + (best.f === 'f' ? Math.PI : 0);
     player.pitch = 0;
@@ -13766,6 +13769,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
     if (a.pw) {
       const turnOn = !!m.userData.off;
       setPower(m, turnOn);
+      if (window.__netTell) window.__netTell.power(m, turnOn);
       toast(turnOn ? a.pw[2] : a.pw[3]);
       sound.playThrow();
       return;
@@ -16229,7 +16233,10 @@ setTimeout(function(){$('#boot').remove()},1500);
         copT = 5;
         let c = null,
           bd = 1e9; // перекрашиваем обычную машину вне поля зрения, а не наращиваем трафик
-        for (const q of tc) {
+        // гость чужими машинами не управляет: погоню за собой он ведёт на своих, а друзья их видят
+        const mp = window.__world.mp,
+          guest = mp.connected() && !mp.isHost();
+        if (!guest) for (const q of tc) {
           const d = Math.hypot(q.mesh.position.x - px, q.mesh.position.z - pz);
           if (!q.cop && d > 35 && d < bd) {
             bd = d;
@@ -16240,6 +16247,7 @@ setTimeout(function(){$('#boot').remove()},1500);
           window.__addCar();
           c = tc[tc.length - 1];
           c.extra = 1;
+          c.mine = guest ? 1 : 0;
         }
         makeCop(c, stars >= 4 && Math.random() < 0.5);
       }
@@ -28405,6 +28413,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     if (i < 0) return;
     interiorModels.splice(i, 1);
     m.userData.from = m.position.clone();
+    if (window.__netTell) window.__netTell.lifted(m);
     const c = m.userData.cell;
     if (c && c.items) {
       c.items.delete(m);
@@ -28440,9 +28449,11 @@ setTimeout(function(){$('#boot').remove()},1500);
       m.updateMatrix();
       furnitureBox(m);
       interiorModels.push(m);
+      if (window.__netTell) window.__netTell.placed(m);
       sound.playThrow();
       return;
     }
+    if (window.__netTell) window.__netTell.tossed(m, d);
     flying.push({
       m,
       v: d.multiplyScalar(17).add(V(player.vel.x * 0.5, 4, player.vel.z * 0.5)),
@@ -28512,6 +28523,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     const c = player.drivingCar;
     if (busy() || e.button || !c || c.vtype === 'tank' || hornT > 0) return;
     hornT = 0.5;
+    if (window.__netTell) window.__netTell.horn(c);
     const lo = c.vtype === 'bike' ? 520 : c.variant === 'pickup' || c.vtype === 'van' ? 260 : 370;
     [lo, lo * 1.26].forEach(f => note(f, 0, 0.4, 0.1, 'square'));
     window.__peds.forEach(p => {
@@ -28525,6 +28537,8 @@ setTimeout(function(){$('#boot').remove()},1500);
     });
   });
   window.__held = () => held;
+  /** Что герой несёт в руках: вид мебели и её полувысота */
+  window.__grabbed = () => (held ? [String(held.userData.kind), Math.round((held.userData.half || 0.4) * 100) / 100] : 0);
   window.__letGo = () => (held = null);
   window.__liftAny = lift;
   window.__extraHints = () => {
@@ -34229,6 +34243,7 @@ setTimeout(function(){$('#boot').remove()},1500);
   const bubs = [];
   const prj = V(0, 0, 0);
   function say(p, text, t = 2.6) {
+    if (window.__netTell) window.__netTell.said(p, text, t);
     const old = bubs.find(b => b.p === p);
     if (old) {
       old.e.textContent = text;
@@ -41037,7 +41052,11 @@ setTimeout(function(){$('#boot').remove()},1500);
 #mp-chat { position: fixed; left: 16px; bottom: 214px; z-index: 20; max-width: 340px; color: #fff; font: 500 15px/1.4 var(--text); text-shadow: var(--shadow); pointer-events: none; }
 .is-touch #mp-chat { left: calc(170px * var(--touch)); bottom: 62px; max-width: 34vw; font-size: 13px; }
 @media (orientation: portrait) { .is-touch #mp-chat { left: 14px; bottom: calc(290px * var(--touch)); max-width: 80vw; } }
-.mpn { position: fixed; left: 0; top: 0; z-index: 18; color: #fff; font: 700 14px var(--text); text-shadow: var(--shadow); pointer-events: none; white-space: nowrap; }
+.mpn { position: fixed; left: 0; top: 0; z-index: 18; color: #fff; font: 700 14px var(--text); text-shadow: var(--shadow); pointer-events: none; white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.mpn .say { max-width: 230px; white-space: normal; overflow-wrap: anywhere; text-align: center; padding: 4px 9px; background: #0e0d0cd9; font: 500 14px/1.3 var(--text); text-shadow: none; }
+.mpn i { width: 54px; height: 4px; background: #0009; }
+.mpn i b { display: block; height: 100%; background: #4ade80; }
+.mpn [hidden] { display: none; }
 
 /* приглашение на стартовом экране */
 #gm-invite { margin-bottom: 12px; }
@@ -41071,6 +41090,9 @@ setTimeout(function(){$('#boot').remove()},1500);
 <script>
 // Плавное движение по сети. Каждый снимок несёт время отправителя; рисуем чуть в прошлом (около 0,1 с)
 // и точно между двумя известными положениями. Поэтому неровная доставка пакетов не видна как рывки.
+// номера полей-углов в позах: у игрока высота и сжатие тела — не углы, у жителя — высота
+window.__netPoseAngles = Array.from({ length: 29 }, (_, i) => i).filter(i => i > 3 && i !== 6);
+window.__netPedAngles = Array.from({ length: 26 }, (_, i) => i).filter(i => i > 3);
 window.NetTime = (function () {
   const clocks = new Map(); // отправитель → смещение его часов и разброс доставки
 
@@ -41084,7 +41106,8 @@ window.NetTime = (function () {
     // самая быстрая доставка ближе всего к истинному смещению; медленный подъём покрывает уход часов
     c.offset = Math.min(c.offset + (now - c.at) * 0.002, lag);
     c.jitter += (lag - c.offset - c.jitter) * 0.1;
-    if (c.last > -Infinity) c.gap += (Math.min(500, ts - c.last) - c.gap) * 0.1;
+    // стоящая машина молчит подолгу: это не плохая связь, запас из-за неё не растим
+    if (c.last > -Infinity && ts - c.last < 450) c.gap += (Math.min(500, ts - c.last) - c.gap) * 0.1;
     c.last = ts;
     c.at = now;
     return true;
@@ -41093,7 +41116,19 @@ window.NetTime = (function () {
   /** Момент по часам отправителя, который сейчас нужно показать */
   function moment(stream) {
     const c = clocks.get(stream);
-    return c ? performance.now() - c.offset - delay(c) : 0;
+    if (!c) return 0;
+    // запас на доставку всё время чуть меняется. Показываем время ровно: немного ускоряем или замедляем ход,
+    // но никогда не прыгаем и не идём назад — иначе быстрая машина дрожит
+    const now = performance.now(),
+      goal = now - c.offset - delay(c);
+    if (c.shown === undefined || Math.abs(goal - c.shown - (now - c.shownAt)) > 600) c.shown = goal;
+    else {
+      const el = now - c.shownAt,
+        err = goal - c.shown - el;
+      c.shown += el + Math.max(-0.15 * el, Math.min(0.25 * el, err * (1 - Math.exp(-el / 250))));
+    }
+    c.shownAt = now;
+    return c.shown;
   }
 
   const turn = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
@@ -41142,9 +41177,9 @@ window.NetTime = (function () {
   const $ = id => document.getElementById(id);
   const PREFIX = 'voxcity-room-';
   const COLORS = [0xef4444, 0x3b82f6, 0x22c55e, 0xfacc15, 0xa855f7, 0xf97316];
-  const FAST = new Set(['s', 'v', 'w', 'ph', 'tr']); // положения: важен только самый свежий пакет
-  const HOST_ONLY = new Set(['hello', 'w', 'look', 'sum', 'full', 'st', 'npc', 'past', 'die', 'ev']); // это гость присылать не может
-  const TO_HOST = new Set(['hit', 'take', 'ask', 'ping', 'pong', 'sr']); // а это другим гостям не пересылается
+  const FAST = new Set(['s', 'v', 'w', 'ph', 'tr', 'xt', 'bz', 'rl']); // положения: важен только самый свежий пакет
+  const HOST_ONLY = new Set(['hello', 'w', 'look', 'sum', 'full', 'st', 'npc', 'past', 'die', 'ev', 'pa']); // это гость присылать не может
+  const TO_HOST = new Set(['hit', 'take', 'ask', 'ping', 'pong', 'sr', 'pq']); // а это другим гостям не пересылается
   const me = 'p' + Math.random().toString(36).slice(2, 8);
 
   let peer = null;
@@ -41152,7 +41187,7 @@ window.NetTime = (function () {
   let code = '';
   let conns = [];
   let status = '';
-  let name = 'Игрок';
+  let name = 'Игрок ' + (10 + Math.floor(Math.random() * 90)); // у двух безымянных друзей разные ники
   let retry = 0; // сколько раз подряд пробуем вернуться в комнату
   try {
     name = localStorage.getItem('vc_mpname') || name;
@@ -41357,8 +41392,9 @@ window.NetTime = (function () {
       scene.add(h.g);
       const tag = document.createElement('div');
       tag.className = 'mpn';
+      tag.append(el('div', { className: 'say' }), el('span', {}), el('i', {}, el('b', {})));
       document.body.append(tag);
-      r = { h, tag, track: new NetTime.Track([3]), x: m.x, y: m.y, z: m.z, ph: 0, tool: 0, item: null, swing: 0 };
+      r = { h, tag, track: new NetTime.Track([3, 4]), pose: new NetTime.Track(window.__netPoseAngles), x: m.x, y: m.y, z: m.z, ph: 0, tool: 0, item: null, swing: 0 };
       remotes.set(m.id, r);
       say(text(m.name) + ' в игре');
       render();
@@ -41367,7 +41403,8 @@ window.NetTime = (function () {
     r.seen = performance.now();
     if (NetTime.arrive(m.id + ':s', m.ts)) {
       r.to = m;
-      r.track.push(m.ts, [m.x, m.y, m.z, m.yaw]);
+      r.track.push(m.ts, [m.x, m.y, m.z, m.yaw, +m.pit || 0]);
+      if (Array.isArray(m.q) && m.q.length === 26 && finite(m.q)) r.pose.push(m.ts, [0, 0, 0, ...m.q.map(v => v * 0.01)]);
     }
   }
   const AIMED = new Set([3, 6, 8]); // это держат на вытянутой руке
@@ -41376,7 +41413,7 @@ window.NetTime = (function () {
     r.tool = tool;
     if (r.item) r.item.parent.remove(r.item); // геометрия общая с моделью в руке игрока
     r.item = null;
-    const m = window.__toolModels[tool];
+    const m = tool === 'phone' ? window.__phoneProp : window.__toolModels[tool];
     if (!m) return;
     r.item = new THREE.Group();
     const c = m.clone();
@@ -41385,7 +41422,7 @@ window.NetTime = (function () {
     r.item.add(c);
     r.item.position.set(0, -0.34, 0.03);
     r.item.rotation.set(AIMED.has(tool) ? -Math.PI / 2 : 0, AIMED.has(tool) ? 0 : Math.PI, 0);
-    r.h.j.foreR.add(r.item);
+    r.h.j.foreL.add(r.item); // герой смотрит в −Z, фигура друга в +Z: его правая рука у фигуры зовётся левой
   }
   const place = new THREE.Vector3();
   const seatM = new THREE.Matrix4(),
@@ -41405,16 +41442,47 @@ window.NetTime = (function () {
     j.armL.rotation.x = j.armR.rotation.x = -1.3;
     j.torso.rotation.x = seat ? 0.2 : 0.4;
   }
+  /** Голова поворачивается туда, куда друг смотрит */
+  function gaze(j, body, yaw, pitch) {
+    const d = Math.atan2(Math.sin(yaw - body), Math.cos(yaw - body));
+    j.head.rotation.set(-Math.max(-0.7, Math.min(0.7, pitch)), Math.max(-1.2, Math.min(1.2, d)), 0);
+    j.look = 1;
+  }
+  /** Лодка и самолёт: друг стоит за штурвалом или сидит в кабине и кренится вместе с ними */
+  function pilot(r, v) {
+    const { j, g } = r.h,
+      boat = v.vtype === 'boat';
+    window.walkHuman(j, 0, 0);
+    v.mesh.updateMatrixWorld(true);
+    seatM.makeTranslation(0, boat ? 0.36 : 0.92, boat ? 0 : -0.62).premultiply(v.mesh.matrixWorld);
+    g.rotation.order = 'YXZ';
+    seatM.decompose(g.position, g.quaternion, seatS);
+    j.torso.rotation.set(0, 0, 0);
+    j.armL.rotation.set(-0.95, 0, 0.1);
+    j.armR.rotation.set(-0.95, 0, -0.1);
+    if (!boat) {
+      j.legL.rotation.x = j.legR.rotation.x = -1.5;
+      j.shinL.rotation.x = j.shinR.rotation.x = 1.5;
+    }
+  }
   function onFoot(r, m, yaw, speed, dt) {
     const { j, g } = r.h;
-    g.position.set(r.x, r.y - (m.sit ? 0.25 : 0), r.z);
-    g.rotation.set(m.hp > 0 ? 0 : -Math.PI / 2, yaw + Math.PI, 0, 'YXZ');
+    const S = m.sit && Array.isArray(m.seat) && m.seat.length === 4 && finite(m.seat) ? m.seat : null;
+    if (S) {
+      // место глаз сидящего и куда повёрнуто сиденье: тело сидит на мебели, а не рядом с ней
+      g.position.set(S[0] + Math.sin(S[3]) * 0.12, S[1] - 1.42, S[2] + Math.cos(S[3]) * 0.12);
+      g.rotation.set(0, S[3] + Math.PI, 0, 'YXZ');
+    } else {
+      g.position.set(r.x, r.y - (m.sit ? 0.25 : 0), r.z);
+      g.rotation.set(m.hp > 0 ? 0 : -Math.PI / 2, yaw + Math.PI, 0, 'YXZ');
+    }
     j.torso.rotation.x = 0;
     if (m.sit) {
       window.walkHuman(j, 0, 0);
       j.legL.rotation.x = j.legR.rotation.x = -1.5;
       j.shinL.rotation.x = j.shinR.rotation.x = 1.5;
       j.armL.rotation.x = j.armR.rotation.x = -0.7;
+      if (S) gaze(j, S[3], yaw, r.pit);
       return;
     }
     r.ph += dt * (4 + speed);
@@ -41440,6 +41508,7 @@ window.NetTime = (function () {
     j.legL.rotation.x = j.legR.rotation.x = -1.5;
     j.shinL.rotation.x = j.shinR.rotation.x = 1.5;
     j.armL.rotation.x = j.armR.rotation.x = -0.9;
+    if (seat === S.SEAT.mate) gaze(j, car.mesh.rotation.y + Math.PI, r.yaw, r.pit);
   }
   function drawRemotes(dt) {
     for (const [id, r] of remotes) {
@@ -41448,18 +41517,23 @@ window.NetTime = (function () {
         continue;
       }
       const m = r.to;
-      const at = r.track.at(NetTime.moment(id + ':s'));
+      const when = NetTime.moment(id + ':s');
+      const at = r.track.at(when);
       if (!m || !at) continue;
       const ox = r.x;
       const oz = r.z;
-      [r.x, r.y, r.z] = at;
+      [r.x, r.y, r.z, r.yaw, r.pit] = at;
+      r.when = when;
+      r.speed = Math.hypot(r.x - ox, r.z - oz) / Math.max(dt, 0.001);
       const speed = Math.hypot(r.x - ox, r.z - oz) / Math.max(dt, 0.001);
       const id2 = m.vid || m.pas,
         v = id2 && cars.find(c => c.vid === id2),
-        car = v && !m.bike && !v.vtype;
-      hold(r, id2 ? 0 : m.tool);
-      r.h.g.visible = !id2 || (!!v && (m.bike || car));
+        car = v && !m.bike && !v.vtype,
+        deck = v && m.vid && (v.vtype === 'boat' || v.vtype === 'plane');
+      hold(r, id2 ? 0 : m.act === 'phone' && m.hp > 0 ? 'phone' : m.grab ? 0 : m.tool);
+      r.h.g.visible = !id2 || !!(v && (m.bike || car || deck));
       if (car) inCar(r, v, window.__seats.SEAT[m.vid ? 'driver' : 'mate']);
+      else if (deck) pilot(r, v);
       else if (id2) {
         if (m.bike && v) (rideBike(r, v, m.vid ? 0 : 1), window.__netBody(r, m, dt, true));
       } else if (!window.__netFall(r, m, dt)) {
@@ -41469,13 +41543,22 @@ window.NetTime = (function () {
       // в сценах друзей играют актёры; а стоя вплотную, не смотрим изнутри чужой головы
       if (window.__cine.on() || (player.cameraMode === 'first' && !id2 && Math.hypot(r.x - player.pos.x, r.z - player.pos.z) < 0.55 && Math.abs(r.y + 1.75 - player.pos.y) < 1.6)) r.h.g.visible = false;
 
-      place.set(r.x, r.y + 2.3, r.z).project(camera);
+      // ник держится за фигурой или машиной, а не за точкой из другого пакета
+      const o = v ? v.mesh.position : m.sit || r.rag ? r.h.g.position : r;
+      place.set(o.x, o.y + (v ? (v.vtype === 'tank' ? 3 : v.vtype === 'plane' ? 3.2 : 2.5) : m.sit ? 1.95 : r.rag ? 1 : 2.3), o.z).project(camera);
       const seen = place.z < 1 && Math.abs(place.x) < 1.1 && Math.abs(place.y) < 1.2;
       r.tag.style.display = seen ? '' : 'none';
       if (!seen) continue;
       r.tag.style.transform = `translate(${(place.x * 0.5 + 0.5) * innerWidth}px, ${(-place.y * 0.5 + 0.5) * innerHeight}px) translate(-50%, -100%)`;
-      const line = r.lineUntil > performance.now() ? `${r.name}: ${r.line}` : r.name;
-      setText(r.tag, m.hp > 0 ? line : r.name + ' без сознания');
+      const [bub, nick, bar] = r.tag.children,
+        far = Math.hypot(o.x - player.pos.x, o.z - player.pos.z),
+        line = r.lineUntil > performance.now() ? r.line : m.typing ? '…' : '',
+        hp = Math.max(0, Math.min(100, m.hp));
+      setText(nick, m.hp > 0 ? (far > 40 ? `${r.name} · ${Math.round(far)} м` : r.name) : r.name + ' без сознания');
+      setText(bub, line);
+      bub.hidden = !line;
+      bar.hidden = !(hp > 0 && hp < 100) || far > 40;
+      if (r.hpWas !== hp) bar.firstChild.style.width = (r.hpWas = hp) + '%';
     }
   }
 
@@ -41623,7 +41706,7 @@ window.NetTime = (function () {
 
   // ---------- окно ----------
   function setName(v) {
-    name = v.trim() || 'Игрок';
+    name = v.trim() || name;
     try {
       localStorage.setItem('vc_mpname', name);
     } catch (e) {
@@ -41735,6 +41818,7 @@ window.NetTime = (function () {
     send({
       t: 's', id: me, name, ts: performance.now(),
       x: r3(player.pos.x), y: r3(player.pos.y - 1.75), z: r3(player.pos.z), yaw: r3(player.yaw),
+      pit: r3(player.pitch), seat: window.__seat(), grab: window.__grabbed(), act: window.__phone && window.__phone.open() ? 'phone' : '', typing: !!(window.__party && window.__party.typing()),
       vid: (c && c.vid) || '', pas: (player.riding && player.riding.vid) || '', bike: ((c || player.riding || 0).vtype === 'bike'),
       tool: player.currentTool, sit: !!window.__sitting(), hp: J.hp(), q: window.__netPose(),
     });
@@ -41748,7 +41832,7 @@ window.NetTime = (function () {
   };
   onTick('multiplayer', dt => {
     if (connected()) {
-      if (every('state', dt, 0.05)) state();
+      if (every('state', dt, 0.033)) state();
       while (edits.length) send({ t: 'b', list: edits.splice(0, 1500) });
       if (every('settle', dt, 1.5)) settle();
       if (every('ping', dt, 2)) for (const c of conns) sendTo(c, { t: 'ping', at: performance.now() });
@@ -41774,7 +41858,7 @@ window.NetTime = (function () {
   };
 
   const icons = window.__mapIcons;
-  window.__mapIcons = () => icons().concat([...remotes.values()].map(r => [r.x, r.z, '🧍']));
+  window.__mapIcons = () => icons().concat([...remotes.values()].map(r => [r.x, r.z, '🧍', r.name]));
   /** Сообщение в чат. Возвращает false, если отправлять нечего */
   function chatSend(s) {
     s = words(s).trim();
@@ -41854,11 +41938,12 @@ window.NetTime = (function () {
   // ---------- хозяин: снимок мира ----------
   const face = p => [p.nid, p.look, p.fac ? p.w : 0, p.nick || ''];
   let lookQueue = []; // внешность новых жителей: идёт надёжным каналом, один раз
+  const g0 = p => p.g.scale.x;
   function snapshot() {
     const L = [],
       C = [];
     for (const p of P) {
-      if (p.home) continue;
+      if (p.home || p.inside) continue; // кто зашёл в дом, того на улице нет ни у кого
       if (!p.nid) p.nid = nid++;
       if (!p.sent) {
         p.sent = 1;
@@ -41868,9 +41953,10 @@ window.NetTime = (function () {
       const o = p.g.rotation;
       // поза: 0 идёт, 1 лежит, 2 ползёт, 3 в стойке, 4 бьёт, 5 целится
       const pose = p.down ? 1 : p.crawl ? 2 : p.fac && p.foe ? (p.sw2 > 0 ? 4 : /gun|smg/.test(p.w) ? 5 : 3) : 0;
-      L.push([p.nid, r2(g.x), r2(g.y), r2(g.z), r2(o.y), r2(o.x), p.hp > 0 ? r2(p.hp) : 0, r2(o.z), pose]);
+      L.push([p.nid, r2(g.x), r2(g.y), r2(g.z), r2(o.y), r2(o.x), p.hp > 0 ? r2(p.hp) : 0, r2(o.z), pose, p.umb && p.umb.visible ? p.umbC : 0, r2(g0(p))]);
     }
     for (const c of T()) {
+      if (c.xnet) continue; // погоню за гостем показывает сам гость
       if (!c.nid) c.nid = nid++;
       const q = c.mesh.position;
       C.push([
@@ -41912,7 +41998,7 @@ window.NetTime = (function () {
     window.GAME_TIME.t = +m.time || 0;
     window.__wx = m.wx | 0;
     const seen = new Set();
-    for (const [id, x, y, z, ry, rx, hp, rz = 0, pose = 0] of m.p.slice(0, 220)) {
+    for (const [id, x, y, z, ry, rx, hp, rz = 0, pose = 0, umb = 0, size = 1] of m.p.slice(0, 220)) {
       if (!num([x, y, z, ry, rx, hp])) continue;
       seen.add(id);
       let p = peds.get(id);
@@ -41933,6 +42019,8 @@ window.NetTime = (function () {
       if (!p.track) p.track = new NetTime.Track([3, 4, 5]);
       p.track.push(m.ts, [x, y, z, ry, rx, +rz || 0]);
       p.pose = pose | 0;
+      p.umbNet = umb | 0;
+      if (size > 0.3 && size < 2 && Math.abs(p.g.scale.x - size) > 0.01) p.g.scale.setScalar(size);
       // свой удар ещё летит к хозяину: его прежнее здоровье не возвращаем
       if (hp > 0 && (hp < p.hp - 0.01 || performance.now() - (p.hitAt || -1e9) > 1500)) p.hp = p.nhp = hp;
     }
@@ -41941,7 +42029,7 @@ window.NetTime = (function () {
         removePed(p);
         peds.delete(id);
       }
-    window.__hearPoses(m.q, id => peds.get(id));
+    window.__hearPoses(m.q, id => peds.get(id), m.ts);
     W.netDogs = new Map((Array.isArray(m.d) ? m.d : []).map(d => [d[0], d]));
     const cs = new Set();
     for (const [id, x, y, z, ry, v, col, style, roof, cop] of m.c.slice(0, 40)) {
@@ -41992,7 +42080,7 @@ window.NetTime = (function () {
         cars_.delete(id);
       }
     for (let i = T().length - 1; i >= 0; i--)
-      if (!T()[i].net) {
+      if (!T()[i].net && !T()[i].mine && !T()[i].xnet) {
         dropModel(T()[i].mesh);
         T().splice(i, 1);
       }
@@ -42076,6 +42164,7 @@ window.NetTime = (function () {
   const noteLost = (k, x, y, z) => stood.delete(thing(k, x, y, z)) || lost.set(thing(k, x, y, z), [k, x, y, z]);
   const notePut = (k, x, y, z, r) => lost.delete(thing(k, x, y, z)) || stood.set(thing(k, x, y, z), [k, x, y, z, r]);
   W.furniture = {
+    find,
     lost: noteLost,
     /** Вещь появилась не из рук игрока: загружена или отросла */
     put(m, tell) {
@@ -42150,6 +42239,7 @@ window.NetTime = (function () {
     return r;
   };
   // удар по другому игроку и по чужой кукле
+  let pvpT = 0;
   const act = performPrimaryAction;
   performPrimaryAction = function () {
     const t = player.currentTool;
@@ -42164,7 +42254,9 @@ window.NetTime = (function () {
         };
       for (const [id, r] of M.remotes)
         if (front(r.x, r.z)) {
-          M.send({ t: 'pvp', to: id, n: { 5: 7, 1: 18, 9: 14, 10: 20 }[t] });
+          if (performance.now() - pvpT < 330) break; // чаще рука не бьёт
+          pvpT = performance.now();
+          M.send({ t: 'pvp', id: M.id, to: id, n: { 5: 7, 1: 18, 9: 14, 10: 20 }[t] });
           break;
         }
     }
@@ -42209,9 +42301,10 @@ window.NetTime = (function () {
         if (i >= 0) window.__contHeard(interiorModels[i], m.o, m.e);
       } else if (m.t === 'past' && !M.isHost()) hearPast(m);
       else if (m.t === 'pvp' && m.to === M.id && num([m.n])) {
-        J.damage(Math.min(25, m.n), 'Друг постарался.');
+        const foe = M.remotes.get(m.id);
+        J.damage(Math.max(0, Math.min(25, m.n)), (foe ? foe.name : 'Друг') + ' постарался.');
         window.__shake(0.08);
-        sound.playHit(false, 'punch');
+        if (!m.gun) sound.playHit(false, 'punch');
       } else if (m.t === 'hit' && M.isHost()) {
         const p = P.find(q => q.nid === m.nid);
         if (p) {
@@ -42313,6 +42406,8 @@ window.NetTime = (function () {
         : 0,
       player.drivingCar === c ? 1 : 0,
       r2(c.speed || 0),
+      c.turret ? r3(c.turret.rotation.y) : 0,
+      c.hp === undefined ? 100 : Math.round(c.hp),
     ];
   };
   function build(type, style, col, roof, variant, x, z) {
@@ -42354,7 +42449,7 @@ window.NetTime = (function () {
   function vehicles(m) {
     if (!Array.isArray(m.list) || typeof m.id !== 'string' || !NetTime.arrive(m.id + ':v', m.ts)) return;
     const seen = new Set();
-    for (const [vid, type, style, col, roof, variant, x, y, z, rx, ry, rz, sc, tilt, driven, speed] of m.list.slice(
+    for (const [vid, type, style, col, roof, variant, x, y, z, rx, ry, rz, sc, tilt, driven, speed, gunYaw, hp] of m.list.slice(
       0,
       80,
     )) {
@@ -42371,7 +42466,8 @@ window.NetTime = (function () {
       if (player.drivingCar === c) continue;
       if (driven) c.netOwner = m.id;
       else if (c.netOwner !== m.id) continue;
-      c.to = { tilt, speed: +speed || 0 };
+      c.to = { tilt, speed: +speed || 0, gun: +gunYaw || 0, driven: !!driven };
+      if (Number.isFinite(hp)) c.hp = c.netHp = hp;
       if (!c.track || c.trackOwner !== m.id) {
         c.track = new NetTime.Track([3, 4, 5, 6, 7, 8]);
         c.trackOwner = m.id;
@@ -42422,6 +42518,7 @@ window.NetTime = (function () {
           w.rotation.x += (at[13] / 0.34) * dt;
         });
       if (c.prop) c.prop.rotation.z += t.speed * dt * 2;
+      if (c.turret) c.turret.rotation.y += Math.atan2(Math.sin(t.gun - c.turret.rotation.y), Math.cos(t.gun - c.turret.rotation.y)) * Math.min(1, dt * 12);
       c.y = p.y;
       c.speed = 0;
       c.vx = c.vz = 0;
@@ -42531,7 +42628,7 @@ window.NetTime = (function () {
       seed = CITY.seed;
     }
     if (host && (tick -= dt) <= 0) {
-      tick = 0.08;
+      tick = 0.066;
       const w = snapshot();
       if (lookQueue.length) M.send({ t: 'look', list: lookQueue.splice(0) });
       M.send(w);
@@ -43137,6 +43234,7 @@ window.NetTime = (function () {
   function say(i) {
     if (!PHRASES[i]) return;
     if (mp.connected()) mp.send({ t: 'say', id: mp.id, i });
+    if (window.__gesture) window.__gesture(i);
     aloud(PHRASES[i]);
     mp.log(mp.name() + ': ' + PHRASES[i]);
     toggle(false);
@@ -43325,7 +43423,7 @@ window.NetTime = (function () {
     }
     else if (e.code === 'KeyJ') markHere();
   });
-  window.__party = { marks, toggle, markHere, PHRASES };
+  window.__party = { typing: () => open, marks, toggle, markHere, PHRASES };
 })();
 </script>
 <script>
@@ -50577,6 +50675,7 @@ window.NetTime = (function () {
   }
   M.drop.push(strip);
   M.handlers.push(m => {
+    if (m.t === 'who' && m.to === M.id) return void (sentLook = sentC4 = ''); // друг ещё не знает, как мы одеты
     const r = M.remotes.get(m.id);
     if (!r) return;
     if (m.t === 'wear' && m.look && typeof m.look === 'object') {
@@ -50606,6 +50705,11 @@ window.NetTime = (function () {
     }
     if ((clock -= dt) > 0) return;
     clock = 0.4;
+    for (const [id, r] of M.remotes)
+      if (!r.lookSig && performance.now() - (r.asked || 0) > 2500) {
+        if (r.asked) M.send({ t: 'who', id: M.id, to: id });
+        r.asked = performance.now();
+      }
     // новичку в комнате рассказываем о себе заново
     const who = [...M.remotes.keys()].join();
     if (!who) return;
@@ -56135,7 +56239,15 @@ window.NetTime = (function () {
       T.open = 0;
       scene.add(T.g);
     }
-    if (T.at >= 0) {
+    if (window.__netRail && window.__netRail(T, dt)) {
+      // поезд ведёт друг: место уже выставлено
+      if (T.ride && T.at === T.ride.to) {
+        player.pos.set(M.x + 3.4, Y + 1.75, T.z + T.ride.off);
+        player.vel.set(0, 0, 0);
+        T.ride = null;
+        J.tell('Станция «' + names[T.at] + '»');
+      }
+    } else if (T.at >= 0) {
       T.t -= dt;
       T.open = cl(T.open + (T.t > 1 ? dt : -dt) * 1.5, 0, 1);
       if (T.t <= 0) {
@@ -62109,7 +62221,7 @@ window.NetTime = (function () {
       legs.push(m);
     }
     scene.add(g);
-    return { g, head, legs, K, kind, ph: rr(0, 6), graze: 0 };
+    return { g, head, legs, K, kind, c, ph: rr(0, 6), graze: 0 };
   }
   /** Анимация: v — скорость, 0 — пасётся */
   function pose(b, v, dt) {
@@ -62140,7 +62252,7 @@ window.NetTime = (function () {
     return 0;
   };
   const near = (x, z) => Math.hypot(player.pos.x - x, player.pos.z - z),
-    HERD = CITY.herd.map(([k, x, z, r]) => ({ k, x, z, r, b: null, c: pick(KIND[k].cols), milk: 0 })),
+    HERD = CITY.herd.map(([k, x, z, r]) => ({ k, x, z, r, b: null, c: KIND[k].cols[Math.abs(Math.round(x * 7 + z * 3)) % KIND[k].cols.length], milk: 0 })),
     wild = [];
   let slow = 0,
     cur = null;
@@ -62173,6 +62285,7 @@ window.NetTime = (function () {
     const d = near(b.x, b.z);
     if (d > 60 && (b.lod = (b.lod || 0) + 1) % 3) return;
     if (b.held) return pose(b, 0, dt);
+    if (window.__netBeast && window.__netBeast(b, dt)) return; // зверя ведёт друг
     const scare = b.K.wild ? (player.drivingCar ? 40 : 17) : b.kind === 'hen' ? 2.2 : 0;
     if (d < scare && !b.run) {
       b.run = rr(3, 6);
@@ -62234,7 +62347,7 @@ window.NetTime = (function () {
       }
     }
     for (let i = wild.length - 1; i >= 0; i--) if (near(wild[i].x, wild[i].z) > 115) drop(wild.splice(i, 1)[0]);
-    if (wild.length < [7, 4, 2][lite] && chance(0.25)) spawnWild();
+    if (wild.length + (window.__netWild ? window.__netWild() : 0) < [7, 4, 2][lite] && chance(0.25)) spawnWild();
     if (cur) Object.assign(pet, { x: cur.x, y: cur.y, z: cur.z });
   });
   const pet = {
@@ -62273,7 +62386,6 @@ window.NetTime = (function () {
     m.visible = false;
     scene.add(m);
     const [x0, z0, x1, z1] = FD;
-    let s = 0;
     onTick('трактор', dt => {
       const h = window.GAME_TIME.t * 24,
         on = h > 6.5 && h < 18.5 && near((x0 + x1) / 2, (z0 + z1) / 2) < 260;
@@ -62282,7 +62394,8 @@ window.NetTime = (function () {
       // змейкой: туда и обратно со сдвигом на ширину плуга
       const L = z1 - z0,
         n = Math.floor((x1 - x0) / 4);
-      s = (s + dt * 3.2) % (n * (L + 4));
+      // место в поле зависит только от времени суток, поэтому у всех трактор там же
+      const s = (((h - 6.5) / 24) * 1440 * 3.2) % (n * (L + 4));
       const i = Math.floor(s / (L + 4)),
         u = Math.min(L, s - i * (L + 4)),
         up = i % 2,
@@ -62296,7 +62409,7 @@ window.NetTime = (function () {
     });
     window.__tractorAt = () => (m.visible ? [m.position.x, m.position.z] : null);
   }
-  window.__beasts = { KIND, make, pose, step, live, HERD, wild };
+  window.__beasts = { KIND, make, pose, step, live, HERD, wild, near };
 })();
 </script>
 <script>
@@ -62561,6 +62674,7 @@ window.NetTime = (function () {
       m.castShadow = false;
       return m;
     };
+  window.__umbrella = umb;
   let slow = 0;
   onTick('жители', dt => {
     if (W.mp && W.mp.connected() && !W.mp.isHost()) return;
@@ -62633,6 +62747,7 @@ window.NetTime = (function () {
     }
   });
   const dogs = [];
+  window.__beasts.walked = () => dogs;
   onTick('собачники', dt => dogs.forEach(b => window.__beasts.live(b, dt)));
 
   // ================= ПОСТОЯННЫЕ ЖИТЕЛИ =================
@@ -65855,10 +65970,11 @@ window.NetTime = (function () {
       free = (x, z) => surfaceAt(x, z, 1.2) < 0.45 && ![-1, 0, 1].some(i => [-1, 0, 1].some(k => wall(x + i * 0.6, 1, z + k * 0.6)));
     let no = 0; // номер вещи одинаков у всех игроков: город построен из одного слова
     const put = (k, x, z, up = 0) => {
-      const id = no++;
+      const id = no++,
+        yaw = R() * 6.28; // бросаем кость всегда: занятое машиной место не должно сдвигать все следующие вещи
       if (!free(x, z) || B.filter(b => b.kind === k).length >= MAX) return null;
       const b = make(k, x, surfaceAt(x, z, 1.2) + KIND[k].h[1] + 0.02 + up, z, { sleep: true, id });
-      b.q.setFromAxisAngle(V(0, 1, 0), R() * 6.28);
+      b.q.setFromAxisAngle(V(0, 1, 0), yaw);
       return b;
     };
     for (let i = 0; i < 46; i++) {
@@ -66012,13 +66128,13 @@ window.NetTime = (function () {
     itemOf = -1,
     itemIn = null;
   function heroItem() {
-    const t = player.drivingCar || F.hand() || (window.__held && window.__held()) || J.hp() <= 0 || W.swimming() ? 0 : player.currentTool;
+    const t = window.__phone.open() && !player.drivingCar && J.hp() > 0 ? 'phone' : player.drivingCar || F.hand() || (window.__held && window.__held()) || J.hp() <= 0 || W.swimming() ? 0 : player.currentTool;
     if (t === itemOf && itemIn === HJ.foreR) return;
     if (item && item.parent) item.parent.remove(item);
     item = null;
     itemOf = t;
     itemIn = HJ.foreR;
-    const m = window.__toolModels[t];
+    const m = t === 'phone' ? window.__phoneProp : window.__toolModels[t];
     if (!m || !HJ.foreR) return;
     item = new THREE.Group();
     const c = m.clone();
@@ -66029,12 +66145,43 @@ window.NetTime = (function () {
     item.rotation.set(AIMED.has(t) ? -Math.PI / 2 : 0, 0, 0, 'YXZ');
     HJ.foreR.add(item);
   }
+  // телефон в руке
+  {
+    const K = window.__boxkit();
+    K.box(0.11, 0.21, 0.025, 0, -0.1, 0, 0x14171d);
+    window.__phoneProp = K.mesh();
+    window.__phoneProp.matrixAutoUpdate = true;
+    const lit = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.17, 0.006), new THREE.MeshBasicMaterial({ color: 0x8fd0f5 }));
+    lit.position.set(0, 0, 0.014);
+    window.__phoneProp.add(lit);
+  }
+  // жесты к быстрым фразам: свою фигуру двигаем здесь, друзьям уходит готовая поза
+  const S = Math.sin,
+    GEST = [
+      (t, j) => (j.armR.rotation.set(0.2, 0, 2.6), (j.foreR.rotation.x = 0.35 + S(t * 11) * 0.45)), // привет
+      (t, j) => (j.armR.rotation.set(1.5, 0, 0), (j.foreR.rotation.x = 0.9 + S(t * 8) * 0.7)), // сюда
+      (t, j) => (j.armR.rotation.set(0, 0, 2.5 + S(t * 9) * 0.3), j.armL.rotation.set(0, 0, -2.5 - S(t * 9) * 0.3)), // помоги
+      (t, j) => (j.armR.rotation.set(1.55, 0, 0), (j.foreR.rotation.x = 0)), // вон то
+      (t, j) => (j.armR.rotation.set(1.4, 0, 0.5), j.armL.rotation.set(1.4, 0, -0.5), (j.foreR.rotation.x = j.foreL.rotation.x = 0.7 + S(t * 12) * 0.3)), // осторожно
+      (t, j) => (j.armR.rotation.set(1.5 + S(t * 7) * 0.5, 0, 0.2), (j.foreR.rotation.x = 0.4)), // поехали
+      (t, j) => (j.armR.rotation.set(1.5, 0, 0), (j.foreR.rotation.x = 0.15)), // подожди
+      (t, j) => (j.armR.rotation.set(0, 0, 2.7), j.armL.rotation.set(0, 0, -2.7), (j.foreR.rotation.x = j.foreL.rotation.x = Math.abs(S(t * 8)) * 0.8)), // круто
+      (t, j) => (j.armR.rotation.set(0.7, 0, -0.5), (j.foreR.rotation.x = 1.4), (j.torso.rotation.x = -0.35 * S(Math.min(1, t) * Math.PI))), // спасибо
+      (t, j) => (j.armR.rotation.set(0.2, 0, 2.6), (j.foreR.rotation.x = 0.35 + S(t * 8) * 0.45)), // пока
+    ];
+  let gest = null;
+  window.__gesture = i => GEST[i] && (gest = { f: GEST[i], t: 2.2, t0: 2.2 });
   /** То, чего нет в обычной походке: прицел, ноша */
   function pose() {
     heroItem();
     const up = player.pitch;
     if (player.drivingCar || J.hp() <= 0 || W.swimming() || window.__isBail() || J.fly()) return;
-    if (AIMED.has(player.currentTool) && item) {
+    if (itemOf === 'phone') {
+      HJ.armR.rotation.set(0.75, 0, -0.25);
+      HJ.foreR.rotation.x = 1.35;
+      HJ.head.rotation.x = -0.4;
+    } else if (gest && gest.t > 0) gest.f((gest.t0 - gest.t), HJ);
+    else if (AIMED.has(player.currentTool) && item) {
       HJ.armR.rotation.x = 1.5 + up;
       HJ.armR.rotation.y = 0;
       HJ.armR.rotation.z = 0;
@@ -66060,8 +66207,7 @@ window.NetTime = (function () {
       R = m ? 'L' : 'R';
     return [...j3(j.torso, s), ...j3(j.head, s), ...j3(j['arm' + L], s), ...j3(j['arm' + R], s), i2(j['fore' + L].rotation.x * s), i2(j['fore' + R].rotation.x * s), ...j3(j['leg' + L], s), ...j3(j['leg' + R], s), i2(j['shin' + L].rotation.x * s), i2(j['shin' + R].rotation.x * s)];
   }
-  function put(j, a, k) {
-    const s = 0.01;
+  function put(j, a, k, s = 1) {
     j.torso.rotation.set(a[k] * s, a[k + 1] * s, a[k + 2] * s);
     j.head.rotation.set(a[k + 3] * s, a[k + 4] * s, a[k + 5] * s);
     j.armL.rotation.set(a[k + 6] * s, a[k + 7] * s, a[k + 8] * s);
@@ -66073,15 +66219,9 @@ window.NetTime = (function () {
     j.shinL.rotation.x = a[k + 20] * s;
     j.shinR.rotation.x = a[k + 21] * s;
   }
-  // углы приходят сотыми долями и бывают больше полного круга: плавно ведём каждый по короткой дуге
-  const TAU = 628.3185;
-  function ease(cur, to, k) {
-    for (let i = 0; i < to.length; i++) {
-      let d = to[i] - cur[i];
-      if (i !== 0) d -= Math.round(d / TAU) * TAU;
-      cur[i] += d * k;
-    }
-  }
+  const PED_ANGLES = window.__netPedAngles;
+  window.__netPack = p => [i2(p.j.torso.position.y), ...pack(p.j, 1)];
+  window.__netPut = put;
   window.__netPose = () => now;
   function mine() {
     if (!HJ.foreL || !HJ.shinL) return;
@@ -66095,16 +66235,16 @@ window.NetTime = (function () {
     const q = m.q,
       h = r.h;
     if (!Array.isArray(q) || q.length !== 26 || !num(q)) return;
-    if (!r.cur || r.curOf !== h) (r.cur = q.slice()), (r.curOf = h);
-    ease(r.cur, q, 1 - Math.exp(-dt * 20));
-    const c = r.cur;
-    put(h.j, c, 4);
+    // поза идёт по тем же часам, что и место: шаг и удар видны ровно такими, какими их сделал друг
+    const c = r.pose.at(r.when);
+    if (!c) return;
+    put(h.j, c, 7);
     h.j.look = 1;
     if (bike) return;
-    h.g.position.y += c[0] * 0.01;
-    h.g.rotation.x = c[1] * 0.01;
-    h.g.rotation.z = c[2] * 0.01;
-    h.j.torso.position.y = 0.78 * c[3] * 0.01;
+    h.g.position.y += c[3];
+    h.g.rotation.x = c[4];
+    h.g.rotation.z = c[5];
+    h.j.torso.position.y = 0.78 * c[6];
   };
   // упал без сил — падает по-настоящему, как и любой другой
   window.__netFall = function (r, m, dt) {
@@ -66159,23 +66299,28 @@ window.NetTime = (function () {
     }
     return L.sort((a, b) => a[0] - b[0]).slice(0, 24).map(([, p]) => [p.nid, i2(p.j.torso.position.y), ...pack(p.j, 1)]);
   };
-  window.__hearPoses = function (list, find) {
+  window.__hearPoses = function (list, find, ts) {
     if (!Array.isArray(list)) return;
     const t = performance.now();
     for (const q of list.slice(0, 40)) {
       const p = Array.isArray(q) && q.length === 24 && num(q) && find(q[0]);
       if (!p) continue;
-      p.poseTo = q.slice(1);
+      p.poseTo = q;
+      if (!p.poses) p.poses = new window.NetTime.Track(PED_ANGLES);
+      p.poses.push(ts, [0, 0, 0, ...q.slice(1).map(v => v * 0.01)]);
       p.poseAt = t;
     }
   };
   /** true — поза пришла от хозяина, свою походку не считаем */
   window.__pedPosed = function (p, dt) {
-    if (!p.poseTo || performance.now() - p.poseAt > 500) return ((p.poseCur = null), false);
-    if (!p.poseCur) p.poseCur = p.poseTo.slice();
-    ease(p.poseCur, p.poseTo, 1 - Math.exp(-dt * 16));
-    p.j.torso.position.y = p.poseCur[0] * 0.01;
-    put(p.j, p.poseCur, 1);
+    if (!p.poseTo || performance.now() - p.poseAt > 500) {
+      p.poses = null;
+      return false;
+    }
+    const c = p.poses && p.poses.at(window.NetTime.moment('host:w'));
+    if (!c) return false;
+    p.j.torso.position.y = c[3];
+    put(p.j, c, 4);
     return true;
   };
 
@@ -66270,6 +66415,27 @@ window.NetTime = (function () {
       b.still = 0;
       F.redraw();
     }
+  }
+
+  // список вещей на улицах один — у хозяина. Гость сверяется с ним при входе и потом время от времени
+  let askT = 2;
+  function tellAllThings() {
+    M.send({ t: 'pa', L: F.B.filter(b => b.id !== undefined).map(b => [b.kind, ...row(b)]) });
+  }
+  function hearAllThings(L) {
+    if (!Array.isArray(L)) return;
+    const right = new Map();
+    for (const q of L.slice(0, 400)) if (Array.isArray(q) && q.length === 13 && typeof q[0] === 'string' && Object.prototype.hasOwnProperty.call(F.KIND, q[0]) && num(q.slice(1))) right.set(q[1], q);
+    hush = true;
+    for (const b of F.B.slice()) if (b.id !== undefined && (!right.has(b.id) || right.get(b.id)[0] !== b.kind) && b !== F.hand()) F.gone(b);
+    hush = false;
+    const have = new Map(F.B.filter(b => b.id !== undefined).map(b => [b.id, b]));
+    for (const [id, q] of right) {
+      const b = have.get(id);
+      if (!b) F.make(q[0], q[2], q[3], q[4], { sleep: !!q[12], id });
+      else if (b.own > 0 || b.led) right.delete(id); // эту вещь сейчас двигаем мы сами
+    }
+    hearThings([...right.values()].map(q => q.slice(1)));
   }
 
   // ================= ПОЕЗДА =================
@@ -66398,6 +66564,8 @@ window.NetTime = (function () {
       if (Math.hypot(m.p[0] - player.pos.x, m.p[2] - player.pos.z) < 60) sound.playRocket();
     } else if (m.t === 'ph') hearThings(m.L);
     else if (m.t === 'px') hearLost(m.L);
+    else if (m.t === 'pq' && M.isHost()) tellAllThings();
+    else if (m.t === 'pa') hearAllThings(m.L);
     else if (m.t === 'tr' && typeof m.id === 'string') hearTrains(m);
     else if (m.t === 'ev' && !M.isHost()) hearEvent(m);
     else if (m.t === 'x') {
@@ -66414,6 +66582,7 @@ window.NetTime = (function () {
 
   // последним в кадре: к этому времени поза героя уже готова
   onTick('поза по сети', dt => {
+    if (gest && (gest.t -= dt) <= 0) gest = null;
     if (characterGroup.visible || M.connected()) pose();
     if (flashT > 0) flash.intensity = (flashT -= dt) > 0 ? 2.4 : 0;
     for (let i = flying.length - 1; i >= 0; i--) {
@@ -66429,11 +66598,16 @@ window.NetTime = (function () {
       }
     }
     if (!M.connected()) {
+      askT = 2;
       if (far.ev && !M.code()) clearFar();
       return;
     }
     mine();
     things(dt);
+    if (!M.isHost() && (askT -= dt) < 0) {
+      askT = 25;
+      M.send({ t: 'pq' });
+    }
     trains(dt);
     events(dt);
     far.G.forEach(g => {
@@ -67287,7 +67461,7 @@ window.NetTime = (function () {
     // ---------- проезжающие машины: мотор, шины и смена тона ----------
     const L = [];
     if (!deep)
-      for (const c of window.__tc) {
+      for (const c of window.__netRides ? window.__tc.concat(window.__netRides()) : window.__tc) {
         const q = c.mesh.position,
           l = Math.hypot(q.x - ear.x, q.z - ear.z);
         if (l < 38 && c.mesh.visible) L.push([l, c]);
@@ -67356,7 +67530,596 @@ window.NetTime = (function () {
   triggerExplosion = function (c, r) {
     return at({ x: c.x, y: c.y, z: c.z }, () => boom0.call(this, c, r));
   };
-  window.__audio = { play, loop, at, MAT, S, ENG, engineLoop, ear, bank, loops, room: () => env, voices: () => voices, SR };
+  window.__audio = { ground, play, loop, at, MAT, S, ENG, engineLoop, ear, bank, loops, room: () => env, voices: () => voices, SR };
+})();
+</script>
+<script>
+// Остальное, что должно быть одинаковым у друзей: мебель в руках, погоня за каждым, реплики жителей, звери,
+// надземный поезд, зонты, гудки, моторы, шаги, свет и попадания друг в друга.
+(function () {
+  const W = window.__world,
+    M = W.mp,
+    J = window.__jobs,
+    A = window.__audio,
+    NetTime = window.NetTime,
+    DEF = window.ADDON.DEF,
+    V = (x, y, z) => new THREE.Vector3(x, y, z),
+    num = a => a.every(Number.isFinite),
+    r2 = v => Math.round(v * 100) / 100,
+    turn = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k,
+    guest = () => M.connected() && !M.isHost(),
+    nearMates = (x, z, d) => {
+      for (const r of M.remotes.values()) if (Math.hypot(r.x - x, r.z - z) < d) return true;
+      return false;
+    },
+    own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  // ================= МЕБЕЛЬ В РУКАХ, БРОСКИ, СВЕТ, ГУДКИ, РЕПЛИКИ =================
+  const powers = new Map(); // что включили и выключили: и для тех, кто зайдёт позже
+  const at = m => [m.position.x, m.position.y, m.position.z].map(r2);
+  let hush = false;
+  window.__netTell = {
+    lifted(m) {
+      const k = m.userData.kind,
+        p = m.position;
+      if (!DEF[k]) return;
+      W.furniture.lost(k, p.x, p.y, p.z);
+      if (M.connected()) M.send({ t: 'up', k, p: [p.x, p.y, p.z] });
+    },
+    placed(m) {
+      const k = m.userData.kind,
+        p = m.position;
+      if (!DEF[k]) return;
+      W.furniture.put(m);
+      if (M.connected()) M.send({ t: 'pf', k, x: p.x, y: p.y, z: p.z, r: m.rotation.y });
+    },
+    tossed(m, d) {
+      if (M.connected() && DEF[m.userData.kind]) M.send({ t: 'toss', id: M.id, k: m.userData.kind, p: at(m), v: [d.x * 17 + player.vel.x * 0.5, d.y * 17 + 4, d.z * 17 + player.vel.z * 0.5].map(r2) });
+    },
+    power(m, on) {
+      const q = { k: m.userData.kind, p: at(m), on: on ? 1 : 0 };
+      powers.set(q.k + q.p.join(), q);
+      if (M.connected()) M.send({ t: 'pw', L: [q] });
+    },
+    horn(c) {
+      if (M.connected()) M.send({ t: 'horn', id: M.id, b: c.vtype === 'bike' ? 1 : 0 });
+    },
+    said(p, text, s) {
+      if (hush || !M.connected()) return;
+      const g = p.g || p.mesh;
+      // гость пересказывает только свой разговор; всё остальное на улице говорит хозяин
+      const nid = M.isHost() ? p.nid : Math.hypot(g.position.x - player.pos.x, g.position.z - player.pos.z) < 5 ? p.net : 0;
+      if (nid && nearMates(g.position.x, g.position.z, 26)) M.send({ t: 'bub', nid, s: String(text).slice(0, 160), d: r2(s) });
+    },
+  };
+  /** Модель вещи без записи в список мебели города */
+  function model(k) {
+    if (typeof k !== 'string' || !own(DEF, k)) return null;
+    const n = interiorModels.length,
+      m = DEF[k].f(0, 0, 0, 0);
+    if (interiorModels.length > n) interiorModels.length = n;
+    if (!m) return null;
+    m.matrixAutoUpdate = true;
+    m.visible = true;
+    if (!m.parent) scene.add(m);
+    return m;
+  }
+  const thrown = [];
+  function carry(r, dt) {
+    const g = r.to && r.to.grab,
+      k = Array.isArray(g) && r.to.hp > 0 ? g[0] : '';
+    if (r.grabK !== k) {
+      if (r.grabM) dropModel(r.grabM);
+      r.grabM = k ? model(k) : null;
+      r.grabK = k;
+    }
+    if (!r.grabM) return;
+    const s = Math.sin(r.yaw),
+      c = Math.cos(r.yaw);
+    r.grabM.position.set(r.x - s * 1.35, r.y + 1.2 - (Number.isFinite(g[1]) ? g[1] : 0.4), r.z - c * 1.35);
+    r.grabM.rotation.set(0, r.yaw, 0);
+    r.grabM.visible = r.h.g.visible;
+    // руки на вещи
+    const j = r.h.j;
+    j.armL.rotation.set(-1.25, 0, 0.12);
+    j.armR.rotation.set(-1.25, 0, -0.12);
+    j.foreL.rotation.x = j.foreR.rotation.x = -0.35;
+  }
+  function fly(dt) {
+    for (let i = thrown.length - 1; i >= 0; i--) {
+      const f = thrown[i],
+        p = f.m.position;
+      f.t += dt;
+      f.v.y -= 20 * dt;
+      p.addScaledVector(f.v, dt);
+      f.m.rotation.x += 3 * dt;
+      f.m.rotation.z += 2 * dt;
+      const k = getVoxelKey(Math.floor(p.x), Math.floor(p.y + 0.3), Math.floor(p.z));
+      if ((k < 0 || !grid[k]) && p.y > Math.max(0, rampHeight(p.x, p.z)) && f.t < 6) continue;
+      spawnDebrisCluster(p.x, p.y + 0.3, p.z, 0xa16207, null);
+      A.play('wood', { x: p.x, y: p.y, z: p.z, vol: 0.6, far: 8 });
+      dropModel(f.m);
+      thrown.splice(i, 1);
+    }
+  }
+  let powT = 0;
+  function power(dt) {
+    if ((powT -= dt) > 0) return;
+    powT = 1;
+    // комната могла появиться только сейчас: свет в ней ставим как у друзей
+    for (const q of powers.values()) {
+      if (Math.hypot(q.p[0] - player.pos.x, q.p[2] - player.pos.z) > 60) continue;
+      const i = W.furniture.find(q.k, ...q.p),
+        m = i >= 0 && interiorModels[i];
+      if (m && !m.userData.off !== !!q.on) window.__setPower(m, !!q.on);
+    }
+  }
+  const build0 = buildCity;
+  buildCity = function (...a) {
+    powers.clear();
+    return build0.apply(this, a);
+  };
+
+  // ================= ПОГОНЯ И СВОИ ЛЮДИ КАЖДОГО ИГРОКА =================
+  // патрульные, вертолёт и люди с заданий живут у того, за кем пришли; остальные видят их точные копии
+  let xid = 1,
+    xT = 0,
+    lookT = 0,
+    quietX = 0;
+  const known = new Set(), // чью внешность уже разослали
+    X = new Map(); // игрок → { P: люди, C: машины, H: вертолёт, L: внешность }
+  const mine = () => {
+    const L = J.officers.map(o => [o, 'gun']);
+    if (guest()) for (const p of window.__peds) if (!p.net && p.fac && !p.home && !p.inside && p.j) L.push([p, p.w || '']);
+    return L.filter(([p]) => p.look && nearMates(p.g.position.x, p.g.position.z, 120)).slice(0, 14);
+  };
+  function tellMine(dt) {
+    lookT -= dt;
+    if ((xT -= dt) > 0) return;
+    xT = 0.075;
+    const P = mine(),
+      C = window.__tc.filter(c => c.mine && c.cop),
+      h = window.__heli(),
+      fresh = [];
+    const all = lookT <= 0;
+    if (all) lookT = 4;
+    for (const [p, w] of P) {
+      if (!p.xid) p.xid = xid++;
+      if (all || !known.has(p.xid)) fresh.push([p.xid, p.look, w]);
+      known.add(p.xid);
+    }
+    if (fresh.length) M.send({ t: 'xl', id: M.id, L: fresh });
+    if (P.length + C.length || h) quietX = 6;
+    else if (quietX-- <= 0) return;
+    M.send({
+      t: 'xt', id: M.id, ts: performance.now(),
+      p: P.map(([p]) => [p.xid, r2(p.g.position.x), r2(p.g.position.y), r2(p.g.position.z), r2(p.g.rotation.y), r2(p.g.rotation.x), ...window.__netPack(p)]),
+      c: C.map(c => {
+        if (!c.xid) c.xid = xid++;
+        const q = c.mesh.position;
+        return [c.xid, r2(q.x), r2(q.y), r2(q.z), r2(c.mesh.rotation.y), c.variant || 'sedan', c.paint ? c.paint.color.getHex() : 0xf8fafc, c.roof | 0];
+      }),
+      h: h ? [h.g.position.x, h.g.position.y, h.g.position.z, h.g.rotation.x, h.g.rotation.y, h.g.rotation.z].map(r2) : 0,
+    });
+  }
+  const offCar = c => {
+    const i = window.__tc.indexOf(c);
+    if (i >= 0) window.__tc.splice(i, 1);
+    if (!cars.includes(c)) dropModel(c.mesh);
+  };
+  function clearX(id) {
+    const x = X.get(id);
+    if (!x) return;
+    x.P.forEach(p => dropModel(p.g));
+    x.C.forEach(offCar);
+    if (x.H) dropModel(x.H.g);
+    X.delete(id);
+  }
+  const book = id => X.get(id) || (X.set(id, { P: new Map(), C: new Map(), H: null, L: new Map(), at: 0 }), X.get(id));
+  function hearX(m) {
+    if (!M.remotes.has(m.id) || !Number.isFinite(m.ts) || !Array.isArray(m.p) || !Array.isArray(m.c) || !NetTime.arrive(m.id + ':x', m.ts)) return;
+    const x = book(m.id),
+      seen = new Set();
+    x.at = performance.now();
+    for (const q of m.p.slice(0, 16)) {
+      if (!Array.isArray(q) || q.length !== 29 || !num(q)) continue;
+      const [n, px, py, pz, ry, rx] = q;
+      let p = x.P.get(n);
+      if (!p) {
+        const l = x.L.get(n);
+        if (!l || x.dead === n) continue;
+        p = window.makeHuman(l[0]);
+        if (l[1]) window.__armPed(p, l[1]);
+        scene.add(p.g);
+        Object.assign(p, { xof: m.id, xn: n, x: px, y: py, z: pz, hp: 4, track: new NetTime.Track([3, 4]), poses: new NetTime.Track(window.__netPedAngles) });
+        x.P.set(n, p);
+      }
+      seen.add(n);
+      p.track.push(m.ts, [px, py, pz, ry, rx]);
+      p.poses.push(m.ts, [0, 0, 0, ...q.slice(6).map(v => v * 0.01)]);
+    }
+    for (const [n, p] of x.P) if (!seen.has(n)) (dropModel(p.g), x.P.delete(n));
+    seen.clear();
+    for (const q of m.c.slice(0, 6)) {
+      if (!Array.isArray(q) || !num(q.slice(0, 5)) || !['sport', 'taxi', 'pickup', 'sedan'].includes(q[5])) continue;
+      const [n, px, py, pz, ry, v, col, roof] = q;
+      let c = x.C.get(n);
+      if (c && cars.includes(c)) {
+        seen.add(n); // угнали: теперь это обычная машина
+        continue;
+      }
+      if (!c || !window.__tc.includes(c)) {
+        createVoxelCar(px, pz, ry, col | 0, roof | 0, v);
+        c = cars.pop();
+        c.xnet = 1;
+        c.track = new NetTime.Track([3]);
+        c.mesh.position.set(px, py, pz);
+        c.bar = new THREE.Group();
+        c.lamps = [[-0.4, 0xff2020], [0.4, 0x2060ff]].map(([bx, bc]) => {
+          const b = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.5), new THREE.MeshBasicMaterial({ color: bc }));
+          b.position.set(bx, 1.85, -0.2);
+          c.bar.add(b);
+          return b;
+        });
+        c.mesh.add(c.bar);
+        window.__tc.push(c);
+        x.C.set(n, c);
+      }
+      seen.add(n);
+      c.hold = 1e9;
+      c.route = null;
+      c.track.push(m.ts, [px, py, pz, ry]);
+    }
+    for (const [n, c] of x.C) if (!seen.has(n)) (offCar(c), x.C.delete(n));
+    if (Array.isArray(m.h) && m.h.length === 6 && num(m.h)) {
+      if (!x.H) {
+        const g = new THREE.Group(),
+          k = window.__heliModel(g);
+        scene.add(g);
+        x.H = { g, rotor: k.rotor, tail: k.tail, track: new NetTime.Track([3, 4, 5]) };
+      }
+      x.H.track.push(m.ts, m.h);
+    } else if (x.H) (dropModel(x.H.g), (x.H = null));
+  }
+  function drawX(dt) {
+    for (const [id, x] of X) {
+      if (x.at && performance.now() - x.at > 3000) {
+        clearX(id);
+        continue;
+      }
+      const when = NetTime.moment(id + ':x'),
+        blink = Math.floor(performance.now() / 200) % 2 === 0;
+      for (const p of x.P.values()) {
+        const a = p.track.at(when);
+        if (!a) continue;
+        [p.x, p.y, p.z] = a;
+        p.g.position.set(a[0], a[1], a[2]);
+        p.g.rotation.set(a[4], a[3], 0);
+        const c = p.poses.at(when);
+        if (!c) continue;
+        p.j.torso.position.y = c[3];
+        window.__netPut(p.j, c, 4);
+      }
+      for (const [n, c] of x.C) {
+        if (cars.includes(c)) {
+          if (c.xnet) M.send({ t: 'xk', to: id, n }); // увёл машину у полиции друга
+          c.xnet = 0;
+          c.hold = 0;
+          continue;
+        }
+        const a = c.track.at(when);
+        if (!a) continue;
+        const p = c.mesh.position,
+          d = Math.hypot(a[0] - p.x, a[2] - p.z);
+        p.set(a[0], a[1], a[2]);
+        c.mesh.rotation.y = a[3];
+        c.wheels.forEach(w => (w.rotation.x += d / 0.34));
+        c.v = d / Math.max(dt, 0.001);
+        c.y = p.y;
+        c.lamps[0].visible = blink;
+        c.lamps[1].visible = !blink;
+      }
+      if (x.H) {
+        const a = x.H.track.at(when);
+        if (a) (x.H.g.position.set(a[0], a[1], a[2]), x.H.g.rotation.set(a[3], a[4], a[5]));
+        x.H.rotor.rotation.y += dt * 30;
+        if (x.H.tail) x.H.tail.rotation.x += dt * 40;
+      }
+    }
+  }
+  const die0 = window.__die;
+  window.__die = function (p, ...a) {
+    if (p.xid && M.connected()) M.send({ t: 'xd', id: M.id, n: p.xid, h: window.__netHow.how() });
+    return die0.call(this, p, ...a);
+  };
+
+  // ================= ПОПАДАНИЯ: друг в друга и в тех, кто гонится за другом =================
+  const shot0 = window.__onShot,
+    rel = V(0, 0, 0);
+  /** Расстояние вдоль выстрела до стоящего человека или 0, если пуля прошла мимо */
+  function along(o, d, max, x, y, z) {
+    rel.set(x - o.x, y + 0.95 - o.y, z - o.z);
+    const t = rel.dot(d);
+    if (t < 0.3 || t > max + 0.4) return 0;
+    return Math.hypot(o.x + d.x * t - x, o.z + d.z * t - z) < 0.42 && Math.abs(o.y + d.y * t - (y + 0.95)) < 1 ? t : 0;
+  }
+  window.__onShot = function (o, d, l) {
+    if (shot0) shot0(o, d, l);
+    if (!M.connected()) return;
+    let best = Math.min(110, l) + 0.4,
+      hit = null;
+    for (const [id, r] of M.remotes) {
+      if (!r.to || r.to.hp <= 0 || r.to.vid || r.to.pas) continue;
+      const t = along(o, d, best, r.x, r.y, r.z);
+      if (t) (best = t), (hit = { t: 'pvp', id: M.id, to: id, n: 6, gun: 1 });
+    }
+    for (const x of X.values())
+      for (const p of x.P.values()) {
+        const t = along(o, d, best, p.x, p.y, p.z);
+        if (t) (best = t), (hit = { t: 'xh', to: p.xof, n: p.xn, k: 1, d: [r2(d.x), r2(d.z)] });
+      }
+    if (!hit) return;
+    M.send(hit);
+    window.__hurtFx(o.x + d.x * best, o.y + d.y * best, o.z + d.z * best, d.x, d.z, 9);
+  };
+  let armT = 0;
+  const act = performPrimaryAction;
+  performPrimaryAction = function () {
+    const tool = player.currentTool;
+    if (X.size && !player.drivingCar && [1, 5, 9, 10].includes(tool) && performance.now() - armT > 330) {
+      const s = -Math.sin(player.yaw),
+        c = -Math.cos(player.yaw);
+      for (const x of X.values())
+        for (const p of x.P.values()) {
+          const a = p.x - player.pos.x,
+            b = p.z - player.pos.z,
+            l = Math.hypot(a, b);
+          if (l > 2.4 || (a * s + b * c) / (l || 1) < 0.6 || Math.abs(p.y + 1.75 - player.pos.y) > 1.6) continue;
+          armT = performance.now();
+          M.send({ t: 'xh', to: p.xof, n: p.xn, k: tool === 5 ? 1 : 2.5, d: [r2(s), r2(c)] });
+          window.__hurtFx(p.x, p.y + 1.3, p.z, s, c, 7);
+          A.play('punch', { x: p.x, y: p.y + 1.3, z: p.z, vol: 0.8 });
+          return act();
+        }
+    }
+    act();
+  };
+  // пули в чужую машину: здоровье машины считает её хозяин
+  function dents() {
+    for (const c of cars) {
+      if (!c.to || c.netHp === undefined || c.netOwner === M.id) continue;
+      const n = c.netHp - c.hp;
+      if (n > 0.5 && n < 12) M.send({ t: 'vh', to: c.netOwner, vid: c.vid, n: r2(n) }); // взрывы каждый считает сам
+      c.hp = c.netHp;
+    }
+  }
+
+  // ================= ЗВЕРИ =================
+  const B = window.__beasts,
+    zoo = new Map(); // звери, которых привёл друг: дичь и собаки на поводке
+  let bT = 0,
+    bid = 1;
+  const row = (n, b) => [n, r2(b.x), r2(b.y), r2(b.z), r2(b.g.rotation.y), b.graze ? 1 : 0, b.held ? 1 : 0];
+  function tellBeasts(dt) {
+    if (!B || (bT -= dt) > 0) return;
+    bT = 0.12;
+    const H = [],
+      L = [];
+    B.HERD.forEach((h, i) => h.b && !led(h.b) && nearMates(h.b.x, h.b.z, 100) && H.push(row(i, h.b)));
+    for (const b of B.wild.concat(B.walked ? B.walked() : [])) if (nearMates(b.x, b.z, 115)) L.push([...row((b.bid = b.bid || bid++), b), b.kind, b.c === undefined ? 0 : b.c]);
+    if (H.length + L.length) M.send({ t: 'bz', id: M.id, ts: performance.now(), H: H.slice(0, 40), L: L.slice(0, 16) });
+  }
+  const led = b => b.boss && performance.now() - b.bossAt < 1000 && M.connected();
+  function hearBeasts(m) {
+    if (!B || !M.remotes.has(m.id) || !Number.isFinite(m.ts) || !Array.isArray(m.H) || !Array.isArray(m.L) || !NetTime.arrive(m.id + ':b', m.ts)) return;
+    const now = performance.now();
+    const move = (b, q) => {
+      if (b.boss !== m.id || now - b.bossAt > 1000) b.track = new NetTime.Track([3]);
+      b.boss = m.id;
+      b.bossAt = now;
+      b.graze = q[5];
+      b.track.push(m.ts, [q[1], q[2], q[3], q[4]]);
+    };
+    for (const q of m.H.slice(0, 40)) {
+      if (!Array.isArray(q) || q.length !== 7 || !num(q)) continue;
+      const h = B.HERD[q[0]],
+        b = h && h.b;
+      // стадо ведёт тот, у кого номер меньше, а если зверя кто-то держит — тот, кто держит
+      if (!b || b.held || (!q[6] && m.id > M.id) || (led(b) && b.boss < m.id && !q[6])) continue;
+      move(b, q);
+    }
+    for (const q of m.L.slice(0, 16)) {
+      if (!Array.isArray(q) || q.length !== 9 || !num(q.slice(0, 7)) || !own(B.KIND, q[7])) continue;
+      const id = m.id + ':' + q[0];
+      let b = zoo.get(id);
+      if (!b) {
+        if (B.near(q[1], q[3]) > 120) continue;
+        b = B.make(q[7], q[8] | 0);
+        Object.assign(b, { x: q[1], y: q[2], z: q[3] });
+        zoo.set(id, b);
+      }
+      move(b, q);
+    }
+  }
+  /** true — зверя ведёт друг, свою голову он сейчас не слушает */
+  window.__netBeast = function (b, dt) {
+    if (!led(b)) return false;
+    const a = b.track.at(NetTime.moment(b.boss + ':b'));
+    if (!a) return true;
+    const v = Math.hypot(a[0] - b.x, a[2] - b.z) / Math.max(dt, 0.001);
+    b.pace = (b.pace || 0) + (v - (b.pace || 0)) * Math.min(1, dt * 8);
+    [b.x, b.y, b.z] = a;
+    b.g.rotation.y = a[3];
+    b.g.position.set(b.x, b.y, b.z);
+    B.pose(b, b.pace < 0.1 ? 0 : b.pace, dt);
+    return true;
+  };
+  window.__netWild = () => {
+    let n = 0;
+    for (const b of zoo.values()) if (b.K.wild && B.near(b.x, b.z) < 115) n++;
+    return n;
+  };
+
+  // ================= НАДЗЕМНЫЙ ПОЕЗД =================
+  let railT = 0,
+    railTo = null;
+  const rail = { id: '', at: -1e9, ride: 0 };
+  const follows = T => performance.now() - rail.at < 1200 && (rail.ride > (T.ride ? 1 : 0) || (rail.ride === (T.ride ? 1 : 0) && rail.id < M.id));
+  window.__netRail = function (T, dt) {
+    if (!M.connected()) return false;
+    if (follows(T) && railTo) {
+      const [z, i, dir, at, t, v, open] = railTo;
+      T.i = i;
+      T.dir = dir;
+      T.at = at;
+      T.t = t;
+      T.v = v;
+      T.open += (open - T.open) * Math.min(1, dt * 8);
+      const ahead = z + (at < 0 ? dir * v * Math.min(0.4, (performance.now() - rail.at) / 1000) : 0);
+      T.z = Math.abs(ahead - T.z) > 25 ? ahead : T.z + (ahead - T.z) * Math.min(1, dt * 6);
+      return true;
+    }
+    if ((railT -= dt) <= 0) {
+      railT = 0.15;
+      M.send({ t: 'rl', id: M.id, r: T.ride ? 1 : 0, q: [T.z, T.i, T.dir, T.at, T.t, T.v, T.open].map(r2) });
+    }
+    return false;
+  };
+
+  // ================= ЖИТЕЛИ: зонты =================
+  function umbrellas() {
+    for (const p of W.netPeds.values()) {
+      const c = p.umbNet || 0;
+      if (p.umbWas !== c) {
+        if (p.umb) scene.remove(p.umb);
+        p.umb = c ? window.__umbrella(c) : null;
+        if (p.umb) scene.add(p.umb);
+        p.umbWas = c;
+      }
+      if (!p.umb) continue;
+      const g = p.g;
+      p.umb.position.set(g.position.x - Math.cos(g.rotation.y) * 0.3, g.position.y + 1.25, g.position.z + Math.sin(g.rotation.y) * 0.3);
+      p.umb.visible = g.visible && window.__peds.includes(p);
+      if (!g.parent) (scene.remove(p.umb), (p.umb = null), (p.umbWas = 0));
+    }
+  }
+
+  // ================= ЗВУКИ ДРУГА =================
+  const ridden = [];
+  window.__netRides = () => ridden;
+  function steps(r) {
+    if (!r.to || r.to.vid || r.to.pas || r.to.sit || r.to.hp <= 0) return;
+    r.walked = (r.walked || 0) + Math.min(1, Math.hypot(r.x - (r.sx === undefined ? r.x : r.sx), r.z - (r.sz === undefined ? r.z : r.sz)));
+    r.sx = r.x;
+    r.sz = r.z;
+    if (r.walked < (r.speed > 6 ? 2.2 : 1.55)) return;
+    r.walked = 0;
+    if (Math.abs(surfaceAt(r.x, r.z, r.y + 0.4) - r.y) < 0.3) A.play(A.ground(r.x, r.z, r.y), { x: r.x, y: r.y + 0.1, z: r.z, vol: r.speed > 6 ? 0.34 : 0.22, far: 4 });
+  }
+
+  // ================= ПРИЁМ =================
+  const lift = (k, p) => {
+    const i = W.furniture.find(k, ...p);
+    W.furniture.lost(k, ...p);
+    if (i < 0) return;
+    dropModel(interiorModels[i]);
+    interiorModels.splice(i, 1);
+    furnitureDirty = true;
+  };
+  M.handlers.push(m => {
+    const r = typeof m.id === 'string' && M.remotes.get(m.id);
+    if (m.t === 'xt') hearX(m);
+    else if (m.t === 'bz') hearBeasts(m);
+    else if (m.t === 'xl' && Array.isArray(m.L) && r) {
+      const x = book(m.id);
+      x.at = x.at || performance.now();
+      for (const q of m.L.slice(0, 20)) if (Array.isArray(q) && Number.isFinite(q[0]) && q[1] && typeof q[1] === 'object') x.L.set(q[0], [q[1], typeof q[2] === 'string' ? q[2] : '']);
+    } else if (m.t === 'xd' && X.has(m.id)) {
+      const x = X.get(m.id),
+        p = x.P.get(m.n);
+      if (!p) return;
+      x.P.delete(m.n);
+      x.dead = m.n;
+      window.__netHow.learn(m.h);
+      die0(p);
+    } else if (m.t === 'xh' && m.to === M.id && Number.isFinite(m.n) && Number.isFinite(m.k)) {
+      const n = Math.max(0, Math.min(4, m.k)),
+        d = Array.isArray(m.d) && num(m.d) ? V(m.d[0] || 0, 0, m.d[1] || 0) : null,
+        o = J.officers.find(o => o.xid === m.n);
+      if (o) return J.hitOfficer(o, n, d);
+      const p = window.__peds.find(p => p.xid === m.n);
+      if (p && (p.hp -= n) <= 0) window.__killPed(p, false);
+    } else if (m.t === 'xk' && m.to === M.id) {
+      const c = window.__tc.find(c => c.mine && c.xid === m.n);
+      if (c) offCar(c);
+    } else if (m.t === 'vh' && m.to === M.id && Number.isFinite(m.n)) {
+      const c = cars.find(c => c.vid === m.vid);
+      if (c && c.netOwner === M.id) c.hp = (c.hp === undefined ? 100 : c.hp) - Math.max(0, Math.min(12, m.n));
+    } else if (m.t === 'up' && typeof m.k === 'string' && own(DEF, m.k) && Array.isArray(m.p) && m.p.length === 3 && num(m.p)) lift(m.k, m.p);
+    else if (m.t === 'toss' && Array.isArray(m.p) && Array.isArray(m.v) && m.p.length === 3 && m.v.length === 3 && num([...m.p, ...m.v])) {
+      const g = thrown.length < 12 && model(m.k);
+      if (!g) return;
+      g.position.set(...m.p);
+      thrown.push({ m: g, v: V(...m.v).clampLength(0, 45), t: 0 });
+    } else if (m.t === 'pw' && Array.isArray(m.L)) {
+      for (const q of m.L.slice(0, 300)) if (q && typeof q.k === 'string' && Array.isArray(q.p) && q.p.length === 3 && num(q.p)) powers.set(q.k + q.p.join(), { k: q.k, p: q.p, on: q.on ? 1 : 0 });
+      powT = 0;
+    } else if (m.t === 'horn' && r) A.play('horn', { x: r.x, y: r.y + 1, z: r.z, vol: 0.7, far: 12, rate: m.b ? 1.3 : 1 });
+    else if (m.t === 'swing' && r) A.play('whoosh', { x: r.x, y: r.y + 1.3, z: r.z, vol: 0.4, far: 4 });
+    else if (m.t === 'bub' && typeof m.s === 'string') {
+      const p = M.isHost() ? window.__peds.find(p => p.nid === m.nid) : W.netPeds.get(m.nid);
+      if (!p) return;
+      hush = true;
+      try {
+        W.street.say(p, m.s.slice(0, 160), Math.max(1, Math.min(9, +m.d || 2.6)));
+      } finally {
+        hush = false;
+      }
+    } else if (m.t === 'rl' && r && Array.isArray(m.q) && m.q.length === 7 && num(m.q)) {
+      const T = window.__rail,
+        fresh = performance.now() - rail.at < 1200;
+      if (!T || (fresh && rail.id !== m.id && (rail.ride > +m.r || (rail.ride === +m.r && rail.id < m.id)))) return;
+      rail.id = m.id;
+      rail.ride = +m.r || 0;
+      rail.at = performance.now();
+      railTo = m.q;
+    }
+  });
+  M.onJoin.push(c => powers.size && c.send({ t: 'pw', L: [...powers.values()].slice(-300) }));
+  M.drop.push(id => {
+    clearX(id);
+    const r = M.remotes.get(id);
+    if (r && r.grabM) dropModel(r.grabM);
+    if (rail.id === id) rail.at = -1e9;
+  });
+
+  onTick('сеть: остальное', dt => {
+    fly(dt);
+    ridden.length = 0;
+    // кого друг больше не присылает, тех не держим
+    for (const [k, b] of zoo) {
+      if (led(b)) window.__netBeast(b, dt);
+      else (scene.remove(b.g), zoo.delete(k));
+    }
+    if (!M.connected()) {
+      if (X.size && !M.code()) [...X.keys()].forEach(clearX);
+      return;
+    }
+    for (const c of cars) if (c.to && c.to.driven && !c.vtype) ridden.push(c);
+    for (const r of M.remotes.values()) {
+      if (r.x === undefined || !r.to) continue;
+      carry(r, dt);
+      steps(r);
+    }
+    if (!M.remotes.size) return;
+    dents();
+    power(dt);
+    tellMine(dt);
+    drawX(dt);
+    tellBeasts(dt);
+    if (guest()) umbrellas();
+  });
+  window.__netRest = { X, zoo, powers, thrown, rail };
 })();
 </script>
 <!-- ===== ОБЩИЙ СТИЛЬ: последним, чтобы перекрыть старые ===== -->
