@@ -7997,7 +7997,7 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
       ],
       '🏔️',
     ),
-    // дальний край карты: города без станций метро и банд (far)
+    // дальний край карты: города без станций метро (far)
     { ...town('south', 'Новоречье', -20, 1180, ['stalinka', 'panel', 'panel', 'shop', 'khrush', 'office', 'fountain', 'church', 'khrush', 'gas', 'panel', 'school', 'market', 'garden', 'stalinka', 'play'], '🏙️'), far: 1 },
     { ...town('port', 'Портовое', 1230, 880, ['industry', 'industry', 'khrush', 'shop', 'panel', 'market', 'houses', 'office', 'khrush', 'industry', 'gas', 'panel', 'play', 'houses', 'shop', 'garden'], '⚓'), far: 1 },
     { ...town('karp', 'Верховина', -1250, -1050, ['houses', 'church', 'houses', 'hotel', 'shop', 'houses', 'forest', 'houses', 'khrush', 'garden', 'houses', 'school', 'gas', 'houses', 'play', 'market'], '⛰️'), far: 1 },
@@ -32677,7 +32677,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     }
     return true;
   }
-  // удар бойца банды: блок и контрудар работают так же
+  // удар бойца: блок и контрудар работают так же
   window.__npcHit = (p, n) => {
     if (block && Math.cos(player.yaw - Math.atan2(player.pos.x - p.x, player.pos.z - p.z)) > 0.2) {
       hear('block', 0.6);
@@ -33542,7 +33542,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     m.rotation.x += (-fit.pitch - m.rotation.x) * Math.min(1, 9 * dt);
     m.rotation.z += (fit.roll - m.rotation.z) * Math.min(1, 9 * dt);
   }
-  // свободная езда к цели: полиция и банды вне сетки улиц
+  // свободная езда к цели: полиция и погони вне сетки улиц
   function free(c, tx, tz, vmax, dt) {
     const m = c.mesh,
       p = m.position,
@@ -34202,7 +34202,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     bx = big.getContext('2d');
   let vx = 0,
     vz = 0;
-  W.icons = []; // [x, z, значок, подпись, цвет] — добавляют банды, события и дома
+  W.icons = []; // [x, z, значок, подпись, цвет] — добавляют события и дома
   // середина карты не уезжает за край мира
   function fit() {
     const m = CITY.HALF - CITY.HALF / zoom;
@@ -34218,7 +34218,6 @@ setTimeout(function(){$('#boot').remove()},1500);
     bx.fillStyle = '#0b0e14';
     bx.fillRect(0, 0, 1000, 1000);
     if (W.map) bx.drawImage(W.map, X(-CITY.HALF), Z(-CITY.HALF), CITY.HALF * 2 * k, CITY.HALF * 2 * k);
-    if (W.zones) W.zones(bx, X, Z, k);
     if (W.route2d) W.route2d(bx, X, Z, k);
     const text = (t, x, y, s, c) => {
       bx.font = '700 ' + s + 'px Golos Text,sans-serif';
@@ -34534,7 +34533,7 @@ setTimeout(function(){$('#boot').remove()},1500);
   });
 })();
 </script>
-<!-- ===== УЛИЦА: ГОРОД ЖИВЁТ САМ, БАНДЫ, СОБЫТИЯ ===== -->
+<!-- ===== УЛИЦА: ГОРОД ЖИВЁТ САМ, СОБЫТИЯ ===== -->
 <style>
 .bub {
   position: fixed;
@@ -34561,35 +34560,6 @@ setTimeout(function(){$('#boot').remove()},1500);
   border-top-color: #f8fafc;
   border-bottom: 0;
 }
-#turf {
-  position: fixed;
-  left: 50%;
-  top: 104px;
-  transform: translateX(-50%);
-  z-index: 19;
-  pointer-events: none;
-  text-align: center;
-  color: #fff;
-  font:
-    700 14px Golos Text,
-    sans-serif;
-  text-shadow: 0 1px 3px #000;
-}
-#turf.hidden {
-  display: none;
-}
-#turf i {
-  display: block;
-  width: 240px;
-  height: 7px;
-  background: #0009;
-  margin: 5px auto 0;
-}
-#turf i u {
-  display: block;
-  height: 100%;
-  width: 0;
-}
 </style>
 <script>
 (function () {
@@ -34614,7 +34584,6 @@ setTimeout(function(){$('#boot').remove()},1500);
   const LG = [-68, -34, 0, 34, 68],
     hw = g => (g === 0 ? 5 : 4),
     MAXB = Q.lite ? 4 : 7;
-  document.body.insertAdjacentHTML('beforeend', '<div id="turf" class="hidden"><span></span><i><u></u></i></div>');
   const alive = p => P.includes(p) && !(p.ko > 0) && p.hp > 0,
     up1 = p => alive(p) && !p.crawl && !p.down;
   const remove = p => {
@@ -35015,7 +34984,6 @@ setTimeout(function(){$('#boot').remove()},1500);
         if (p.fac !== 'me' && p.fac !== 'civ') {
           p.truce = 0;
           p.mad = 1;
-          onHit(p);
         } else if (p.fac === 'me') say(p, 'Свои! Ты чего?!');
       }
       p._h = p.hp;
@@ -35173,7 +35141,6 @@ setTimeout(function(){$('#boot').remove()},1500);
     ['Как сын?', 'Поступил на сапёра.', 'Перспективно.'],
     ['Ты ремонт доделал?', 'Да! Осталось дом построить.'],
     ['Что за музыка всю ночь играла?', 'Это сигнализация.', 'А мне понравилось.'],
-    ['Банды опять стены делят.', 'Лучше бы двор подмели.', 'Скажи им это.', 'Я? Нет, спасибо.'],
     ['Я тыкву вырастил размером с собаку!', 'Чем удобрял?', 'Лучше не спрашивай.'],
     ['Дача у меня за трассой.', 'И как там?', 'Тишина, грядки, медведь.', 'Медведь?!', 'Шучу. Сосед.'],
     ['Ты на работу?', 'Ага.', 'А почему медленно?', 'Вдруг её снесут, пока дойду.'],
@@ -35191,8 +35158,6 @@ setTimeout(function(){$('#boot').remove()},1500);
     if (destroyedBlocksTotal > 900)
       L.push(['Там какой-то псих с кувалдой ходит.', 'Который всё ломает?', 'Он на нас смотрит…', 'Не оборачивайся.']);
     if (window.__stars()) L.push(['Полиция кого-то ищет.', 'Опять того же?', 'А кого ещё.']);
-    if (turfs().some(t => t === 'me'))
-      L.push(['Слышал, у района новый хозяин?', 'Тише ты.', 'А что, вроде порядок стал.']);
     return L;
   };
   function startChat(p, q, lines) {
@@ -35677,312 +35642,8 @@ setTimeout(function(){$('#boot').remove()},1500);
       });
   }
 
-  // ================= БАНДЫ =================
-  const GANG = {
-    red: { n: 'Молоты', c: 0xdc2626, h: 0x7f1d1d },
-    blue: { n: 'Портовые', c: 0x2563eb, h: 0x1e3a8a },
-    vio: { n: 'Неон', c: 0xa855f7, h: 0x581c87 },
-    me: { n: 'Твои', c: 0x22c55e, h: 0x14532d },
-  };
-  const Z = [];
-  ['Труба', 'Северный двор', 'Доки', 'Кирпичи', null, 'Неоновый', 'Свалка', 'Южный', 'Пески'].forEach((n, i) => {
-    if (!n) return;
-    const a = i % 3,
-      b = Math.floor(i / 3);
-    Z.push({
-      n,
-      x0: -102 + a * 68,
-      z0: -102 + b * 68,
-      x1: -34 + a * 68,
-      z1: -34 + b * 68,
-      tier: [1, 1, 2, 2, 0, 1, 2, 1, 2][i],
-      first: ['red', 'red', 'blue', 'red', 0, 'blue', 'vio', 'vio', 'blue'][i],
-    });
-  });
-  CITY.places
-    .filter(p => p.town && !p.far)
-    .forEach((p, i) =>
-      Z.push({ n: p.name, x0: p.x0, z0: p.z0, x1: p.x1, z1: p.z1, tier: 3, first: ['red', 'vio', 'blue'][i], town: p }),
-    );
-  if (!Array.isArray(G.turf) || G.turf.length !== Z.length) G.turf = null;
-  window.__kit.part('turf', Z.map(z => z.first));
-  const turfs = () => G.turf;
-  Z.forEach((z, i) => {
-    z.i = i;
-    z.cx = (z.x0 + z.x1) / 2;
-    z.cz = (z.z0 + z.z1) / 2;
-    z.men = [];
-  });
-  const zoneAt = (x, z) => Z.find(q => x > q.x0 && x < q.x1 && z > q.z0 && z < q.z1),
-    css = g => '#' + GANG[g].c.toString(16).padStart(6, '0');
-  const gangLook = (g, boss) => {
-    const l = window.randomLook(),
-      c = GANG[g];
-    l.style = boss ? 'jacket' : pick(['hoodie', 'jacket', 'tee']);
-    l.top = c.c;
-    l.inner = boss ? 0xf0b429 : c.h;
-    l.stripe = undefined;
-    l.legs = 0x1f2430;
-    l.angry = true;
-    l.hat = boss ? 0 : pick(['cap', 'beanie', 0]);
-    l.hatC = c.h;
-    l.bag = undefined;
-    if (boss) l.glasses = 0x1b1f2a;
-    return l;
-  };
-  const armFor = t =>
-    t === 1
-      ? pick(['fist', 'fist', 'bat'])
-      : t === 2
-        ? pick(['bat', 'knife', 'fist', 'gun'])
-        : pick(['gun', 'gun', 'smg', 'knife']);
-  const member = (z, g, x, w, o = {}) =>
-    fighter(
-      x[0],
-      x[1],
-      g,
-      o.w || armFor(z.tier),
-      gangLook(g),
-      Object.assign({ hp: 1.9 + z.tier * 0.4, zone: z.i, nick: GANG[g].n }, o),
-    );
-  const canPlace = z => {
-    for (let i = 0; i < 6; i++) {
-      const s = sidewalk(20, 46);
-      if (s && s[0] > z.x0 && s[0] < z.x1 && s[1] > z.z0 && s[1] < z.z1) return s;
-    }
-    return null;
-  };
-  let war = null,
-    zT = 0,
-    incT = 60,
-    raidT = rr(150, 220),
-    warned = 0;
-  const BOSS = { red: 'Кувалда', blue: 'Боцман', vio: 'Мадам Вольт' };
-  function onHit(p) {
-    if (p.zone === undefined || p.fac === 'me') return;
-    const z = Z[p.zone];
-    if (G.turf[p.zone] === p.fac) alarm(z);
-  }
-  function alarm(z) {
-    if (war && war.z === z) return;
-    if (war) stopWar();
-    const g = G.turf[z.i];
-    if (g === 'me') return;
-    war = { z, g, need: 3 + z.tier * 2, down: 0, wave: 0, boss: null, t: 0, far: 0 };
-    z.men.forEach(p => {
-      p.mad = p.hot = 1;
-    });
-    J.banner(
-      'ВОЙНА ЗА «' + z.n.toUpperCase() + '»',
-      GANG[g].n + ' поднимают своих. Отбей район и вали главаря',
-      true,
-      4,
-    );
-    J.tone(120, 0.8, 0.22, 'sawtooth', 60);
-  }
-  function stopWar(txt) {
-    if (!war) return;
-    war.z.men.forEach(p => {
-      p.mad = 0;
-      p.hot = 0;
-    });
-    war = null;
-    $('turf').classList.add('hidden');
-    if (txt) J.tell(txt);
-  }
-  function capture(z) {
-    const g = war.g;
-    G.turf[z.i] = 'me';
-    const n = 250 * z.tier;
-    J.earn(n, 25 * z.tier);
-    J.banner('РАЙОН ТВОЙ', '«' + z.n + '»: +$' + n + ' сразу и доход каждую минуту', false, 5);
-    J.tone(392, 0.6, 0.22, 'triangle', 784);
-    z.men.forEach(p => {
-      p.mad = p.hot = 0;
-      p.lost = 1;
-    });
-    z.men = [];
-    war = null;
-    $('turf').classList.add('hidden');
-    const L = Z.filter(q => G.turf[q.i] === g).length;
-    if (!L)
-      (setTimeout(
-        () => J.banner(GANG[g].n.toUpperCase() + ' РАЗБИТЫ', 'Банда ушла из региона. +$1 500', false, 5),
-        5200,
-      ),
-        J.earn(1500, 60));
-    raidT = Math.max(raidT, 120);
-  }
-  function gangs(dt) {
-    const pz = zoneAt(player.pos.x, player.pos.z),
-      max = Q.lite ? 3 : 5;
-    if ((zT -= dt) <= 0) {
-      zT = 0.8;
-      for (const z of Z) {
-        const g = G.turf[z.i];
-        for (let i = z.men.length - 1; i >= 0; i--) {
-          const p = z.men[i];
-          if (!P.includes(p)) {
-            z.men.splice(i, 1);
-            if (!war && p.fac === g && g !== 'me' && near(p.x, p.z) < 50) {
-              alarm(z);
-              p.counted = 0;
-            }
-            if (war && war.z === z && !p.counted && p.fac === war.g) {
-              p.counted = 1;
-              war.down++;
-              loot(p);
-            }
-            continue;
-          }
-          if (war && war.z === z && !p.counted && p.fac === war.g && (p.down || p.crawl)) {
-            p.counted = 1;
-            war.down++;
-            loot(p);
-            p.out = 1;
-          }
-          if (near(p.x, p.z) > (p.out ? 34 : 88) || (!war && p.fac !== g)) {
-            z.men.splice(i, 1);
-            remove(p);
-          }
-        }
-        const here = z === pz || near(cl(player.pos.x, z.x0, z.x1), cl(player.pos.z, z.z0, z.z1)) < 14;
-        const act = z.men.filter(p => !p.out && p.fac === g).length;
-        if (!here || (raid && raid.z === z && g !== 'me')) continue;
-        const inWar = war && war.z === z,
-          want = inWar
-            ? war.down + act < war.need
-              ? Math.min(max, 2 + z.tier)
-              : act
-            : z === pz
-              ? g === 'me'
-                ? 2
-                : Math.min(max - 1, 2 + (z.tier > 1 ? 1 : 0))
-              : 0;
-        if (act < want && P.length < 60) {
-          const s = canPlace(z);
-          if (s) {
-            const p = member(z, g, s);
-            if (inWar) p.mad = p.hot = 1;
-            z.men.push(p);
-            if (!inWar && act < want - 1) {
-              const s2 = [s[0] + 1.3, s[1] + 0.4];
-              if (surfaceAt(s2[0], s2[1], 0.5) < 0.4) {
-                const q = member(z, g, s2);
-                z.men.push(q);
-                p.sx = p.x;
-                q.pal = p;
-                if (chance(0.7)) startChat(p, q, pick(GTALK[g === 'me' ? 'me' : 'gang']));
-              }
-            }
-          }
-        }
-      }
-      // предупреждение чужаку
-      if (pz && !war && G.turf[pz.i] !== 'me' && !player.drivingCar) {
-        const p = pz.men.find(p => up1(p) && near(p.x, p.z) < 7);
-        if (p) {
-          pz.heat = (pz.heat || 0) + 0.8;
-          if (pz.heat > 1 && !pz.w1) {
-            pz.w1 = 1;
-            say(
-              p,
-              pick([
-                'Слышь, ты чей? Это район ' + GANG[p.fac].n + '.',
-                'Проходи мимо, пока ноги ходят.',
-                'Чужих тут не любят.',
-              ]),
-              3.4,
-            );
-          }
-          if (pz.heat > 7) {
-            say(p, 'Ну всё, сам напросился!', 2.5);
-            pz.heat = 0;
-            pz.w1 = 0;
-            pz.men
-              .filter(q => near(q.x, q.z) < 18)
-              .forEach(q => {
-                q.mad = 1;
-                q.w = q.w;
-              });
-          }
-        } else {
-          pz.heat = Math.max(0, (pz.heat || 0) - 0.4);
-          if (!pz.heat) pz.w1 = 0;
-        }
-      }
-    }
-    if (pz !== W.zone) {
-      W.zone = pz;
-      // о хозяевах района напоминаем пешему и не чаще раза в четыре минуты на район
-      if (pz && !player.drivingCar && !(performance.now() - pz.saidAt < 240000)) {
-        pz.saidAt = performance.now();
-        const g = G.turf[pz.i];
-        if (!war) J.tell('🏴 «' + pz.n + '»: ' + (g === 'me' ? 'твой район' : 'держат ' + GANG[g].n));
-      }
-    }
-    if (war) {
-      const e = $('turf'),
-        z = war.z;
-      war.t += dt;
-      const k = war.boss ? cl(war.boss.hp / war.boss.hp0, 0, 1) : 1 - war.down / war.need;
-      e.classList.remove('hidden');
-      setText(
-        e.children[0],
-        war.boss ? 'Главарь: ' + BOSS[war.g] : GANG[war.g].n + ': осталось ' + Math.max(0, war.need - war.down),
-      );
-      e.querySelector('u').style.cssText = 'width:' + k * 100 + '%;background:' + css(war.g);
-      if (J.hp() <= 0) return stopWar('Район «' + z.n + '» отбился');
-      war.far = near(cl(player.pos.x, z.x0, z.x1), cl(player.pos.z, z.z0, z.z1)) > 40 ? war.far + dt : 0;
-      if (war.far > 14) return stopWar('Ты ушёл. «' + z.n + '» остался за ними');
-      if (!war.boss && war.down >= war.need) {
-        const s = canPlace(z);
-        if (s) {
-          const b = (war.boss = member(z, war.g, s, 0, {
-            w: z.tier === 1 ? 'bat' : z.tier === 2 ? 'gun' : 'smg',
-            hp: 6 + z.tier * 2.5,
-            pow: 1.5,
-            nick: BOSS[war.g],
-            mad: 1,
-            hot: 1,
-            boss: 1,
-          }));
-          b.hp0 = b.hp;
-          b.g.scale.multiplyScalar(1.2);
-          J.banner(BOSS[war.g].toUpperCase(), 'Главарь вышел сам', true, 3.4);
-          say(b, 'Кто тут моих обижает?!', 3);
-        }
-      } else if (war.boss && (!P.includes(war.boss) || war.boss.crawl || (war.boss.down && war.boss.hp < 1.2))) {
-        const b = war.boss;
-        if (P.includes(b)) (z.men.push(b), (b.out = 1));
-        loot(b, 1);
-        capture(z);
-      }
-    }
-    // доход и набеги
-    if ((incT -= dt) <= 0) {
-      incT = 60;
-      const n = Z.reduce((a, z) => a + (G.turf[z.i] === 'me' ? 30 * z.tier : 0), 0);
-      if (n) {
-        J.earn(n, 1);
-        J.tell('Районы принесли $' + n);
-      }
-    }
-    raiding(dt);
-  }
-  const GTALK = {
-    gang: [
-      ['Кто сегодня за пивом?', 'Кто проиграл, тот и за пивом.', 'Опять я?!'],
-      ['Главарь злой с утра.', 'Он всегда злой.', 'Сегодня с кувалдой.'],
-      ['Видел соседей?', 'Сунутся, получат.'],
-      ['Долго нам тут стоять?', 'Пока район наш.'],
-    ],
-    me: [
-      ['Тихо сегодня.', 'Не сглазь.'],
-      ['Босс сказал держать угол.', 'Держу. Крепкий угол.'],
-      ['Хорошо, что новый главный.', 'Ага, хоть платит.'],
-    ],
-  };
+  // ================= ДОБЫЧА =================
+  delete G.turf; // районы и банды убраны, в старых сохранениях от них осталась строка
   // деньги и патроны на земле
   const cashG = (() => {
       const g = new THREE.Group(),
@@ -36064,58 +35725,6 @@ setTimeout(function(){$('#boot').remove()},1500);
       if (d.cb) d.cb();
     }
   }
-  // набег на твой район
-  let raid = null;
-  W.raid = () => raid;
-  function raiding(dt) {
-    if (!raid) {
-      const own = Z.filter(z => G.turf[z.i] === 'me'),
-        en = [...new Set(G.turf.filter(g => g !== 'me'))];
-      if (!own.length || !en.length || war) return;
-      if ((raidT -= dt) > 0) return;
-      const z = pick(own);
-      raid = { z, g: pick(en), t: 130, men: [], n: 0, need: 3 + z.tier };
-      J.banner('НАБЕГ!', GANG[raid.g].n + ' лезут в «' + z.n + '». Есть 2 минуты', true, 4.5);
-      return;
-    }
-    const r = raid,
-      z = r.z,
-      d = near(cl(player.pos.x, z.x0, z.x1), cl(player.pos.z, z.z0, z.z1));
-    r.men = r.men.filter(
-      p => (P.includes(p) && !(p.down || p.crawl)) || (p.cnt || ((p.cnt = 1), r.n++, P.includes(p) && loot(p)), false),
-    );
-    if (d > 30) {
-      r.t -= dt;
-      if (r.t <= 0) {
-        const lost = chance(0.55);
-        r.men.forEach(remove);
-        if (lost) {
-          G.turf[z.i] = r.g;
-          J.banner('РАЙОН ПОТЕРЯН', '«' + z.n + '» теперь у банды ' + GANG[r.g].n, true, 4);
-        } else J.tell('Твои отбили «' + z.n + '» сами');
-        raid = null;
-        raidT = rr(200, 320);
-      }
-      return;
-    }
-    z.men.forEach(p => {
-      if (p.fac === 'me') p.hot = 1;
-    });
-    if (r.n + r.men.length < r.need && r.men.length < (Q.lite ? 3 : 4)) {
-      const s = canPlace(z);
-      if (s) r.men.push(member(z, r.g, s, 0, { hot: 1, mad: 1, zone: undefined }));
-    }
-    if (r.n >= r.need) {
-      J.earn(120 * z.tier, 15);
-      J.banner('НАБЕГ ОТБИТ', '+$' + 120 * z.tier, false, 3);
-      z.men.forEach(p => {
-        p.hot = 0;
-      });
-      raid = null;
-      raidT = rr(200, 320);
-    }
-  }
-
   // ================= ЖИВЫЕ СОБЫТИЯ =================
   let ev = null,
     evT = 30;
@@ -36213,32 +35822,11 @@ setTimeout(function(){$('#boot').remove()},1500);
   }
   window.__streetEvent = k => (E[k](), ev);
   const E = {
-    fight2() {
-      const s = sidewalk(26, 58);
-      if (!s) return;
-      const g = ['red', 'blue', 'vio'];
-      g.splice(ri(0, 2), 1);
-      evStart('fight2', s[0], s[1], '⚔️', 'Рядом стрелка: ' + GANG[g[0]].n + ' против ' + GANG[g[1]].n, { g });
-      g.forEach((f, i) => {
-        for (let k = 0; k < (Q.lite ? 2 : 3); k++) {
-          const x = s[0] + (i ? 7 : -7) + rr(-1.5, 1.5),
-            z = s[1] + rr(-3, 3);
-          if (surfaceAt(x, z, 1) < 1.2 || W.out)
-            ev.men.push(
-              fighter(x, z, f, pick(['bat', 'knife', 'gun', 'fist']), gangLook(f), {
-                hot: 1,
-                hp: 2.6,
-                nick: GANG[f].n,
-              }),
-            );
-        }
-      });
-    },
     rob() {
       const L = CITY.lots
         .concat(CITY.outLots)
         .filter(l => /shop|gas|office/.test(l.kind) && near(l.cx, l.z1) < 85 && near(l.cx, l.z1) > 16);
-      if (!L.length) return E.fight2();
+      if (!L.length) return E.brawl();
       const l = pick(L),
         x = l.cx,
         z = l.z1 + 1;
@@ -36411,42 +35999,6 @@ setTimeout(function(){$('#boot').remove()},1500);
       evStart('heli', x, z, '🚁', 'Военный вертолёт подбит и падает! Смотри в небо', { g, m3: 1 });
       ev.fall = { t: 0, from, to: new THREE.Vector3(x, y + 1.1, z), spin: rr(0, 6) };
     },
-    camp() {
-      let x,
-        z,
-        i = 0;
-      do {
-        const a = rr(0, 6.28),
-          d = rr(60, 120);
-        x = player.pos.x + Math.sin(a) * d;
-        z = player.pos.z + Math.cos(a) * d;
-      } while (
-        ++i < 30 &&
-        (!W.isOut(x, z) ||
-          CITY.placeAt(x, z, 14) ||
-          CITY.roadDist(x, z) < 6 ||
-          Math.max(Math.abs(x), Math.abs(z)) > 880)
-      );
-      if (i >= 30) return;
-      const f = pick(['red', 'blue', 'vio']);
-      evStart('camp', x, z, '🔥', GANG[f].n + ' прячут добычу за городом', { m3: 1 });
-      ev.crate = W.crate(x, z, 'Забрать добычу банды', () => {
-        const n = ri(25, 60) * 10;
-        J.earn(n, 15);
-        J.banner('ДОБЫЧА ТВОЯ', '+$' + n, false, 3);
-        if (ev && ev.k === 'camp') ev.got = 1;
-      });
-      for (let k = 0; k < 3; k++) {
-        const a = k * 2.1;
-        ev.men.push(
-          fighter(x + Math.sin(a) * 3, z + Math.cos(a) * 3, f, pick(['bat', 'gun', 'knife']), gangLook(f), {
-            hp: 2.4,
-            guard: 11,
-            nick: GANG[f].n,
-          }),
-        );
-      }
-    },
   };
   function events(dt) {
     for (let i = byes.length - 1; i >= 0; i--) {
@@ -36462,19 +36014,18 @@ setTimeout(function(){$('#boot').remove()},1500);
       }
     }
     W.icons = W.icons.filter(i => i[6] !== 'ev');
-    if (raid) W.icons.push([raid.z.cx, raid.z.cz, '🚨', 'Набег ' + Math.ceil(raid.t) + ' с', '#f87171', 1, 'ev']);
     if (ev) W.icons.push([ev.x, ev.z, ev.icon, '', '', 1, 'ev']);
     if (!ev) {
-      if (war || (raid && near(raid.z.cx, raid.z.cz) < 90) || J.job() || J.hp() <= 0 || window.__npc.cur()) return;
+      if (J.job() || J.hp() <= 0 || window.__npc.cur()) return;
       if ((evT -= dt) > 0) return;
       evT = 6;
       const pl = CITY.placeAt(player.pos.x, player.pos.z, 30),
         town = !W.out || (pl && pl.town);
       const k = town
-        ? pick(['fight2', 'rob', 'rob', 'chase', 'chase', 'van', 'thief', 'thief', 'brawl', 'brawl'])
+        ? pick(['rob', 'rob', 'chase', 'chase', 'van', 'thief', 'thief', 'brawl', 'brawl'])
         : pl
-          ? pick(['camp', 'heli'])
-          : pick(['heli', 'camp', 'chase', 'camp']);
+          ? 'heli'
+          : pick(['heli', 'chase']);
       // две трети времени — встречи из 79-life, остальное — уличные драки и погони
       if (!(chance(0.66) && W.street.meet && !DEEP.inside && W.street.meet())) E[k]();
       return;
@@ -36496,16 +36047,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       if (ev === e && (d > 170 || ev.t > (e.life || 150))) evEnd();
       return;
     }
-    if (ev.k === 'fight2') {
-      const [a, b] = ev.g;
-      if (!left(a) || !left(b))
-        return evEnd(
-          d < 60
-            ? '⚔️ ' + (left(a) || left(b) ? GANG[left(a) ? a : b].n + ' остались на ногах' : 'Стрелка кончилась ничем')
-            : '',
-        );
-      if (d > 130 || ev.t > 80) evEnd();
-    } else if (ev.k === 'rob') {
+    if (ev.k === 'rob') {
       if (!left('rob')) return evEnd(d < 60 && !ev.bag ? 'Грабителей взяли' : '');
       if (!left('cop') && !ev.fled) {
         ev.fled = 1;
@@ -36603,7 +36145,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       }
     } else if (ev.k === 'heli' && ev.fall) {
       heliFalling(dt);
-    } else if (ev.k === 'heli' || ev.k === 'camp') {
+    } else if (ev.k === 'heli') {
       if (ev.g && Math.random() < dt * 9 && d < 160)
         dustPuff(
           ev.x + rr(-0.5, 0.5),
@@ -36640,7 +36182,7 @@ setTimeout(function(){$('#boot').remove()},1500);
             window.__crime(2.2, 'забрал деньги с ограбления', player.pos.x, player.pos.z);
         },
       });
-    } else if (p.fac !== 'thief' && p.fac !== 'cop' && /red|blue|vio|rob|army/.test(p.fac)) loot(p);
+    } else if (p.fac !== 'thief' && p.fac !== 'cop' && /red|rob|army/.test(p.fac)) loot(p);
   }
 
   // ================= ОХРАНА ВОЕННОЙ БАЗЫ =================
@@ -36753,24 +36295,6 @@ setTimeout(function(){$('#boot').remove()},1500);
   W.call = () => call;
 
   // ================= КАРТА, СБОРКА, ЦИКЛ =================
-  W.zones = (c, X, Z1, k) =>
-    Z.forEach(z => {
-      const g = G.turf[z.i];
-      c.fillStyle = css(g) + '44';
-      c.strokeStyle = css(g);
-      c.lineWidth = 2;
-      c.fillRect(X(z.x0), Z1(z.z0), (z.x1 - z.x0) * k, (z.z1 - z.z0) * k);
-      c.strokeRect(X(z.x0), Z1(z.z0), (z.x1 - z.x0) * k, (z.z1 - z.z0) * k);
-      if (k > 1.6 && !z.town) {
-        c.font = '700 13px Golos Text,sans-serif';
-        c.textAlign = 'center';
-        c.lineWidth = 4;
-        c.strokeStyle = '#0b0e14';
-        c.strokeText(z.n + ' · ' + GANG[g].n, X(z.cx), Z1(z.cz));
-        c.fillStyle = '#fff';
-        c.fillText(z.n + ' · ' + GANG[g].n, X(z.cx), Z1(z.cz));
-      }
-    });
   const wipe = () => {
     call = null;
     P.forEach(p => {
@@ -36781,10 +36305,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       evEnd();
     }
     crash = null;
-    stopWar();
-    raid = null;
     byes.length = 0;
-    Z.forEach(z => z.men.splice(0).forEach(remove));
     guards.splice(0).forEach(remove);
     drops.splice(0).forEach(d => scene.remove(d.m));
     P.slice().forEach(p => {
@@ -36823,7 +36344,6 @@ setTimeout(function(){$('#boot').remove()},1500);
     if (quiet || CITY.legacy) return;
     life(dt);
     roadClash(dt);
-    gangs(dt);
     events(dt);
     army(dt);
     for (let i = P.length - 1; i >= 0; i--) {
@@ -36843,14 +36363,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     clash: () => {
       crashT = 0;
     },
-    Z,
-    alarm,
-    war: () => war,
-    GANG,
     fighter,
-    raidNow: () => {
-      raidT = 0;
-    },
     drops,
     sidewalk,
     curb,
@@ -39321,28 +38834,17 @@ setTimeout(function(){$('#boot').remove()},1500);
             window.GAME_TIME.t = 0.9;
           },
         ],
-        ['Все районы мои', () => G.turf.fill('me')],
-        [
-          'Вернуть банды',
-          () =>
-            W.street.Z.forEach(z => {
-              G.turf[z.i] = z.first;
-            }),
-        ],
-        ['Набег на район', () => W.street.raidNow()],
       ],
     ],
     [
       'Запустить событие',
       [
-        ['fight2', 'Стрелка'],
         ['rob', 'Ограбление'],
         ['chase', 'Погоня'],
         ['van', 'Инкассаторы'],
         ['thief', 'Вор'],
         ['brawl', 'Драка'],
         ['heli', 'Вертолёт (за городом)'],
-        ['camp', 'Добыча банды (за городом)'],
       ].map(([k, t]) => [
         t,
         () => {
@@ -60841,7 +60343,6 @@ window.NetTime = (function () {
     return [
       ['Главная история', part(S2.ST().n, S2.BOOK), 'Метка ⭐ на карте'],
       ['Дела за городом', part(q.filter(c => S2.did(c.id)).length, q.length), 'Список справа на карте'],
-      ['Районы под контролем', part((G.turf || []).filter(t => t === 'me').length, (G.turf || []).length || 1), 'Выбей банду из района'],
       ['Карьера', part(Object.values(wk).reduce((a, n) => a + Math.min(3, Math.floor(n / 3)), 0), 42), 'Щиты «Требуется» в городах и деревне, четырнадцать профессий'],
       ['Чемпион подвала', part(U.fights || 0, 5), 'Бойцовский клуб прячется под одной из высоток'],
       ['Жетоны метро', part(Object.keys(U.coins || {}).length, 12), 'Блестят в тоннелях, подвалах и тайниках'],
@@ -61135,7 +60636,7 @@ window.NetTime = (function () {
   /** Открыть разбор вместо обычного разговора. true — разговор наш */
   function talk(p) {
     const b = p.beef;
-    if (!b) return p.fac ? gang(p) : false;
+    if (!b) return p.fac ? foe(p) : false;
     if (b.wait) return S.say(p, 'Ждём инспектора.', 2), true;
     if (b.deaf > now()) return S.say(p, pick(['Поздно разговаривать!', 'Сначала получи!']), 1.6), true;
     N.persona(p);
@@ -61146,8 +60647,8 @@ window.NetTime = (function () {
     return true;
   }
   // ---------- бандиты: можно откупиться или разойтись ----------
-  function gang(p) {
-    if (p.fac === 'me' || p.fac === 'cop' || p.fac === 'civ' || p.quest || S.war() || p.truce > now()) return false;
+  function foe(p) {
+    if (p.fac === 'me' || p.fac === 'cop' || p.fac === 'civ' || p.quest || p.truce > now()) return false;
     N.persona(p);
     const crew = window.__peds.filter(q => q.fac === p.fac && Math.hypot(q.x - p.x, q.z - p.z) < 32),
       sum = 60 * crew.length + (p.mad ? 80 : 0);
@@ -61161,9 +60662,9 @@ window.NetTime = (function () {
       N.close();
       S.say(p, text, 3.2);
     };
-    p.beef = { k: 'gang' };
-    N.open(p, p.mad ? 'Стоять. Есть что сказать напоследок?' : 'Заблудился? Район не твой.', [
-      ['Дать на общак: ' + cash(sum), () => {
+    p.beef = { k: 'foe' };
+    N.open(p, p.mad ? 'Стоять. Есть что сказать напоследок?' : 'Заблудился? Тебе тут не место.', [
+      ['Откупиться: ' + cash(sum), () => {
         if (G.money < sum) return calm('Пустой? Тогда минута, чтобы исчезнуть.', 25);
         J.earn(-sum, 0);
         calm('Уважаю. Пять минут тебя никто не тронет.', 300);
