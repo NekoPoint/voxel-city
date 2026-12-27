@@ -28,6 +28,17 @@ window.__log = (() => {
   };
 })();
 
+// Тяжёлая работа ждёт очереди: комната или житель — одно за кадр, склейка мебели — отдельно. Вместе они складывались
+// в рывок. Если кадров мало, мест в очереди больше: мир не должен наполняться медленнее
+{
+  let slots = 1;
+  const used = {};
+  window.__turn = (kind = 'дом') => (used[kind] || 0) < slots && ((used[kind] = (used[kind] || 0) + 1), true);
+  window.__newFrame = dt => {
+    slots = Math.max(1, Math.ceil(dt * 90 - 0.6));
+    for (const k in used) used[k] = 0;
+  };
+}
 // Звуки внутри f идут из точки мира: издалека тише, а совсем далеко их не слышно
 window.__from = (x, y, z, f) => (window.__audio ? window.__audio.at({ x, y, z }, f) : f());
 
@@ -434,6 +445,7 @@ window.addEventListener('DOMContentLoaded', () => {
     };
   }
 
+  let moves = 0; // сколько матриц пересчитано за всё время: по нему видно, шевелилась ли ветка
   proto.updateMatrixWorld = function (force) {
     if (this.matrixAutoUpdate) this.updateMatrix();
     const parent = this.parent;
@@ -445,9 +457,43 @@ window.addEventListener('DOMContentLoaded', () => {
       this._seenParent = parent;
       this._seenVersion = version;
       this._worldVersion = (this._worldVersion || 0) + 1;
+      moves++;
     }
     // спрятанную ветку догоним, когда она снова появится: номер версии родителя подскажет, что она устарела
     for (const child of this.children) if (child.visible) child.updateMatrixWorld(force);
+  };
+
+  // На сцене тысячи предметов, и почти все стоят. То, что далеко от камеры и давно не шевелилось, проверяем
+  // раз в восемь кадров, по очереди. Тронулось с места или только что появилось — снова каждый кадр.
+  const FAR = 45 * 45;
+  let tick = 0;
+  window.__sceneMatrices = function (scene, eye) {
+    scene.updateMatrixWorld = function (force) {
+      if (this.matrixAutoUpdate) this.updateMatrix();
+      if (force || this.matrixWorldNeedsUpdate || !this._worldVersion) return proto.updateMatrixWorld.call(this, force);
+      tick++;
+      const list = this.children,
+        ex = eye.position.x,
+        ez = eye.position.z;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c.visible) continue;
+        if (c._still > 30 && c._seenTick === tick - 1 && (tick + c.id) & 7) {
+          const e = c.matrixWorld.elements,
+            dx = e[12] - ex,
+            dz = e[14] - ez;
+          // у общих групп, стоящих в нуле, содержимое может быть где угодно, их не пропускаем
+          if (c.position.x === e[12] && c.position.y === e[13] && c.position.z === e[14] && (e[12] || e[14]) && dx * dx + dz * dz > FAR) {
+            c._seenTick = tick;
+            continue;
+          }
+        }
+        const was = moves;
+        c.updateMatrixWorld(false);
+        c._still = moves === was ? (c._still || 0) + 1 : 0;
+        c._seenTick = tick;
+      }
+    };
   };
 })();
 </script>
@@ -474,6 +520,12 @@ window.addEventListener('DOMContentLoaded', () => {
     'all( bvec2( directLight.visible, receiveShadow ) ) ? getShadow( directionalShadowMap',
     'directLight.visible && receiveShadow && dot( geometry.normal, directLight.direction ) > 0.0 ? getShadow( directionalShadowMap',
   );
+  // Фонарь светит метров на двадцать, но Three.js считает полный блеск и рассеяние от каждого светильника для каждой
+  // точки экрана. Куда свет не дошёл или где поверхность отвёрнута, считать нечего: картинка та же
+  if (!window.__OLD)
+    chunk.lights_fragment_begin = chunk.lights_fragment_begin.replace(/RE_Direct\( directLight, geometry, material, reflectedLight \);/g, m => {
+      return 'if ( directLight.visible && dot( geometry.normal, directLight.direction ) > 0.0 ) { ' + m + ' }';
+    });
 })();
 </script>
     <style>
@@ -2341,7 +2393,10 @@ const initialWidth = gameContainer.clientWidth || window.innerWidth || 800;
 const initialHeight = gameContainer.clientHeight || window.innerHeight || 600;
 
 const camera = new THREE.PerspectiveCamera(72, initialWidth / initialHeight, 0.1, 250);
-const renderer = new THREE.WebGLRenderer({ antialias: !!window.__Q.aa, powerPreference: 'high-performance' });
+// с обработкой картинки сцена сглаживается в своём буфере: второе сглаживание экрана ничего не меняло, но стоило памяти и времени
+const renderer = new THREE.WebGLRenderer({ antialias: !!window.__Q.aa && !window.__Q.post, powerPreference: 'high-performance' });
+renderer.debug.checkShaderErrors = !!navigator.webdriver; // отчёт об ошибках шейдера заставляет ждать его сборку, нужен только проверкам
+window.__sceneMatrices(scene, camera);
 renderer.setSize(initialWidth, initialHeight, false);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
@@ -2874,7 +2929,9 @@ function rebuildChunk(id) {
 }
 function syncVoxelMeshes() {
   let deep = DEEP.inside ? 4 : 1;
-  const far = [];
+  const far = [],
+    near = [],
+    live = gameStarted;
   dirtyChunks.forEach(id => {
     const x = ((id & 255) + 0.5) * CHUNK - CO,
       z = (((id >> 8) & 255) + 0.5) * CHUNK - CO,
@@ -2887,9 +2944,19 @@ function syncVoxelMeshes() {
       if (d < window.__Q.far * 1.7 + 40) far.push([d, id]);
       return;
     }
+    // взрыв задевает много кусков сразу: в кадр берём, сколько влезает, начиная с ближних
+    if (live && chunkMeshes.has(id)) return near.push([d, id]);
     dirtyChunks.delete(id);
     rebuildChunk(id);
   });
+  if (near.length) {
+    const t = performance.now();
+    near.sort((a, b) => a[0] - b[0]);
+    for (let i = 0; i < near.length && (!i || performance.now() - t < 3); i++) {
+      dirtyChunks.delete(near[i][1]);
+      rebuildChunk(near[i][1]);
+    }
+  }
   if (far.length) {
     const t = performance.now();
     far.sort((a, b) => a[0] - b[0]);
@@ -17971,6 +18038,13 @@ setTimeout(function(){$('#boot').remove()},1500);
 // Во что упирается игра: сколько миллисекунд на кадр тратят процессор и видеокарта. Показывается по нажатию на счётчик кадров
 // и клавишей F3. Без этого нельзя понять, почему на сильном компьютере мало кадров.
 (function () {
+  // Из сглаженного буфера экрану нужен только цвет. Three.js каждый кадр сводил ещё глубину и трафарет, а браузер
+  // на Windows делает это через память процессора: и он, и видеокарта стояли и ждали друг друга
+  {
+    const c = renderer.getContext(),
+      blit = c.blitFramebuffer;
+    if (blit) c.blitFramebuffer = (a, b, d, e, f, g, h, i, mask, filter) => blit.call(c, a, b, d, e, f, g, h, i, window.__fullBlit ? mask : mask & c.COLOR_BUFFER_BIT || mask, filter);
+  }
   const gl = renderer.getContext(),
     ext = gl.getExtension('EXT_disjoint_timer_query_webgl2'),
     waiting = [],
@@ -17981,6 +18055,12 @@ setTimeout(function(){$('#boot').remove()},1500);
     draw = 0,
     on = false,
     t = 0;
+  // худшее за последние секунды: средние числа прячут рывки
+  let peak = { gpu: 0, logic: 0, draw: 0, frame: 0 },
+    last = peak,
+    peakAt = 0,
+    test = null,
+    was = 0;
   const box = document.createElement('div');
   box.id = 'cost-box';
   box.className = 'hidden';
@@ -18000,7 +18080,12 @@ setTimeout(function(){$('#boot').remove()},1500);
       if (q && gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
         waiting.shift();
         pool.push(q);
-        if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) gpu += (gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6 - gpu) * 0.1;
+        if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) {
+          const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+          gpu += (ms - gpu) * 0.1;
+          peak.gpu = Math.max(peak.gpu, ms);
+          if (test) test.gpu.push(ms);
+        }
       }
     },
   };
@@ -18017,7 +18102,13 @@ setTimeout(function(){$('#boot').remove()},1500);
       logic += (a - logic) * 0.08;
       draw += (b - draw) * 0.08;
       const now = performance.now();
-      if (now - t < 500) return;
+      peak.logic = Math.max(peak.logic, a);
+      peak.draw = Math.max(peak.draw, b);
+      if (was) peak.frame = Math.max(peak.frame, now - was);
+      if (test) (test.cpu.push(a + b), was && test.frame.push(now - was));
+      was = now;
+      if (now - peakAt > 5000) (last = peak), (peak = { gpu: 0, logic: 0, draw: 0, frame: 0 }), (peakAt = now);
+      if (now - t < 500 || test) return;
       t = now;
       const weak = /SwiftShader|Basic Render|llvmpipe/i.test(card()),
         slow = Math.max(logic + draw, gpu),
@@ -18026,6 +18117,8 @@ setTimeout(function(){$('#boot').remove()},1500);
         card() +
         '\nпроцессор ' + (logic + draw).toFixed(1) + ' мс (мир ' + logic.toFixed(1) + ', сцена ' + draw.toFixed(1) + ')' +
         '\nвидеокарта ' + (ext ? gpu.toFixed(1) + ' мс' : 'браузер не сообщает') +
+        '\nхудший кадр за 5 с: ' + last.frame.toFixed(0) + ' мс (мир ' + last.logic.toFixed(0) + ', сцена ' + last.draw.toFixed(0) + ', видеокарта ' + last.gpu.toFixed(0) + ')' +
+        '\nкоманд ' + (window.__calls || 0) + ', шейдеров ' + renderer.info.programs.length +
         '\n' + s.x + '×' + s.y + ', «' + Q().name + '»' +
         (weak
           ? '\nВидеокарта не используется: включи аппаратное ускорение в настройках браузера'
@@ -18036,21 +18129,106 @@ setTimeout(function(){$('#boot').remove()},1500);
     toggle() {
       on = !on;
       box.classList.toggle('hidden', !on);
-      t = 0;
+      t = was = 0;
     },
     read: () => ({ on, gpu, logic, draw, name: card() }),
   };
+  // замер показываем крупно посреди экрана, он не зависит от настроек интерфейса
+  const big = document.createElement('div');
+  big.id = 'cost-big';
+  big.className = 'hidden';
+  document.body.append(big);
+  let closing = 0;
+  function say(text, ms) {
+    big.innerText = text;
+    big.classList.remove('hidden');
+    clearTimeout(closing);
+    if (ms) closing = setTimeout(() => big.classList.add('hidden'), ms);
+  }
+  // ---------- замер по F9: по очереди выключаем части картинки и смотрим, сколько каждая стоит на этом компьютере ----------
+  const mid = a => (a.length ? a.sort((x, y) => x - y)[a.length >> 1] : 0);
+  async function measure() {
+    if (test) return;
+    if (!gameStarted) return say('Сначала войди в игру, потом нажми F9', 4000);
+    const shown = on;
+    if (!on) window.__cost.toggle();
+    box.classList.add('hidden');
+    const fx = window.__fx,
+      ratio = renderer.getPixelRatio(),
+      rows = [],
+      wait = ms => new Promise(r => setTimeout(r, ms));
+    const see = []; // что спрятали
+    const hide = f => scene.traverseVisible(o => o.isMesh && f(o) && see.push(o));
+    const steps = [
+      ['как есть', () => {}, () => {}],
+      ['тени не обновляются', () => (window.__noShadow = 1), () => (window.__noShadow = 0)],
+      ['без свечения и сглаживания', () => (fx.post = 0), p => (fx.post = p)],
+      ['вчетверо меньше точек', () => (renderer.setPixelRatio(ratio / 2), resizeRenderer()), () => (renderer.setPixelRatio(ratio), resizeRenderer())],
+      ['фонари горят все', () => (window.__lamps = 1), () => (window.__lamps = 0)],
+      ['трафарет сводится, как раньше', () => (window.__fullBlit = 1), () => (window.__fullBlit = 0)],
+      ['без прозрачного', () => hide(o => !Array.isArray(o.material) && o.material.transparent), () => {}],
+      ['без наборов (трава, деревья)', () => hide(o => o.isInstancedMesh), () => {}],
+      ['дома по кускам, как раньше', () => ((window.__noTiles = 1), window.__tiles.split()), () => (window.__noTiles = 0)],
+    ];
+    const post = fx.post,
+      calls = window.__calls || 0;
+    try {
+      for (const [n, set, back] of steps) {
+        see.length = 0;
+        set();
+        const seen = see.map(o => o.layers.mask);
+        see.forEach(o => (o.layers.mask = 0));
+        test = { gpu: [], cpu: [], frame: [] };
+        say('Замер ' + (rows.length + 1) + ' из ' + steps.length + ': ' + n + '\nПостой на месте, не двигай мышь');
+        await wait(700);
+        test.gpu.length = test.cpu.length = test.frame.length = 0;
+        await wait(1100);
+        rows.push([n, mid(test.gpu), mid(test.cpu), mid(test.frame)]);
+        see.forEach((o, i) => (o.layers.mask = seen[i]));
+        back(post);
+      }
+    } finally {
+      test = null;
+    }
+    const s = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const head = 'ЗАМЕР ' + card() + '\n' + s.x + '×' + s.y + ', «' + Q().name + '», команд ' + calls,
+      worst = 'худший кадр: ' + last.frame.toFixed(0) + ' мс (мир ' + last.logic.toFixed(0) + ', сцена ' + last.draw.toFixed(0) + ', видеокарта ' + last.gpu.toFixed(0) + ')';
+    const text = head + '\nвидеокарта / процессор / кадр, мс\n' + rows.map(r => r[0] + ': ' + r.slice(1).map(v => v.toFixed(1)).join(' / ')).join('\n') + '\n' + worst;
+    say(head + '\n', 60000);
+    const table = document.createElement('table');
+    for (const r of [['мс на кадр', 'видеокарта', 'процессор', 'весь кадр'], ...rows]) {
+      const tr = table.insertRow();
+      r.forEach((v, i) => (tr.insertCell().textContent = typeof v === 'number' ? (i === 1 && !ext ? 'нет данных' : v.toFixed(1)) : v));
+    }
+    big.append(table, worst + '. F9 — ещё раз, F3 — закрыть');
+    if (shown) box.classList.remove('hidden');
+    else window.__cost.toggle();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // без буфера хватит снимка экрана
+    }
+    return rows;
+  }
+  window.__measure = measure;
   const Q = () => window.__Q.levels[window.__Q.level];
   const host = document.getElementById('fps-box');
-  host.after(box);
+  document.body.append(box);
   host.style.pointerEvents = 'auto';
   host.style.cursor = 'pointer';
   host.addEventListener('click', () => window.__cost.toggle());
   addEventListener('keydown', e => {
+    if (e.code === 'F9') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      measure();
+    }
     if (e.code === 'F3') {
       e.preventDefault();
       e.stopImmediatePropagation();
-      window.__cost.toggle();
+      if (test) return;
+      if (!big.classList.contains('hidden')) big.classList.add('hidden');
+      else window.__cost.toggle();
     }
   }, true);
 })();
@@ -18111,6 +18289,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     lightsOn = true,
     realLast = performance.now();
   window.gameStep = function (dt) {
+    window.__newFrame(dt);
     run('updatePlayer', () => updatePlayer(dt));
     // короткие шаги, чтобы ракета при низком FPS не пролетала сквозь стены
     const n = Math.max(1, Math.ceil(dt / 0.02));
@@ -18123,7 +18302,8 @@ setTimeout(function(){$('#boot').remove()},1500);
     }
     run('updateFurniture', updateFurniture);
     run('updateCulling', () => updateCulling(dt));
-    const lit = dynamicLights.some(l => l.intensity > 0.001);
+    // на сильных видеокартах не гасим: свет им почти ничего не стоит, а его включение вспышкой меняет шейдеры у всего сразу
+    const lit = window.__lamps || window.__Q.level >= 3 || dynamicLights.some(l => l.intensity > 0.001);
     if (lit !== lightsOn) {
       lightsOn = lit;
       dynamicLights.forEach(l => {
@@ -18141,7 +18321,7 @@ setTimeout(function(){$('#boot').remove()},1500);
     window.__frameTime(now - realLast);
     realLast = now;
     // карта теней: на высоких уровнях каждый кадр (без рывков), на слабых — не чаще 20 раз в секунду
-    if (++sinceShadow >= window.__Q.every && (window.__Q.every < 2 || now - shadowAt > (window.__Q.every < 3 ? 26 : 47))) {
+    if (!window.__noShadow && ++sinceShadow >= window.__Q.every && (window.__Q.every < 2 || now - shadowAt > (window.__Q.every < 3 ? 26 : 47))) {
       sinceShadow = 0;
       shadowAt = now;
       renderer.shadowMap.needsUpdate = true;
@@ -19969,7 +20149,18 @@ setTimeout(function(){$('#boot').remove()},1500);
     c.fillStyle = '#2f5e2c';
     c.fillRect(0, 0, NM, NM);
     c.setTransform(ZM, 0, 0, ZM, NM / 2 - px * ZM, NM / 2 - pz * ZM);
-    if (window.__world && window.__world.map) c.drawImage(window.__world.map, -CITY.HALF, -CITY.HALF, CITY.HALF * 2, CITY.HALF * 2);
+    const W = window.__world && window.__world.map;
+    if (W) {
+      // из карты мира берём только свой кусок: протягивать её целиком стоило рывка в шестьдесят миллисекунд
+      const H = CITY.HALF,
+        q = W.width / (H * 2),
+        r = NM / 2 / ZM + 2,
+        x0 = Math.max(-H, px - r),
+        z0 = Math.max(-H, pz - r),
+        w = Math.min(H, px + r) - x0,
+        d = Math.min(H, pz + r) - z0;
+      if (w > 0 && d > 0) c.drawImage(W, (x0 + H) * q, (z0 + H) * q, w * q, d * q, x0, z0, w, d);
+    }
     c.drawImage(base, 7, 7, 498, 498, -124.5, -124.5, 249, 249);
   }
   const iconPics = new Map();
@@ -19989,8 +20180,13 @@ setTimeout(function(){$('#boot').remove()},1500);
     return p;
   }
   let icons = [],
-    iconsT = 0;
+    iconsT = 0,
+    mapT = 0;
   function tickMap() {
+    // тридцать-сорок раз в секунду карте хватает, а стоит она целую миллисекунду
+    const now = performance.now();
+    if (now - mapT < 24) return;
+    mapT = now;
     const z = ZM,
       px = player.pos.x,
       pz = player.pos.z,
@@ -22470,6 +22666,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       }
       renderer.setRenderTarget(main);
       renderer.render(scene, camera);
+      window.__calls = renderer.info.render.calls;
       bright.uniforms.t.value = main.texture;
       bright.uniforms.px.value.set(1.5 / w, 1.5 / h);
       pass(bright, r1);
@@ -22500,8 +22697,9 @@ setTimeout(function(){$('#boot').remove()},1500);
     };
   })();
   window.__renderFrame = () => {
-    if (window.__fx.post) post();
-    else renderer.render(scene, camera);
+    if (window.__fx.post) return post();
+    renderer.render(scene, camera);
+    window.__calls = renderer.info.render.calls;
   };
   window.__wallet = () => {
     save();
@@ -22903,22 +23101,25 @@ setTimeout(function(){$('#boot').remove()},1500);
       nx *= out / l;
       ny *= out / l;
       nz *= (out / l) * f;
-      const put = p => {
-        const e = 0.02,
-          u = Math.min(1 - e, Math.max(e, p[3])),
-          v = Math.min(1 - e, Math.max(e, p[4])),
-          w = p[5];
-        this.P.push(p[0], p[1], p[2] * f);
-        this.N.push(nx, ny, nz);
-        this.U.push(((i % 4) + u) / 4, 1 - (Math.floor(i / 4) + v) / 4);
-        this.C.push(col.r, col.g, col.b);
-        this.J.push(w[0], w[2] || 0, 0, 0);
-        this.W.push(w[1], 1 - w[1], 0, 0);
-      };
-      for (let k = 1; k + 1 < pts.length; k++) {
-        const q = out * f > 0 ? [a, pts[k], pts[k + 1]] : [a, pts[k + 1], pts[k]];
-        q.forEach(put);
-      }
+      // граней у человека тысячи: без лишних массивов и функций лепка вдвое быстрее
+      const { P, N, U, C, J, W } = this,
+        i0 = i % 4,
+        i1 = Math.floor(i / 4),
+        front = out * f > 0 ? 0 : 1,
+        { r, g, b: bl } = col;
+      for (let k = 1; k + 1 < pts.length; k++)
+        for (let t = 0; t < 3; t++) {
+          const p = t === 0 ? a : pts[(t === 1) !== !!front ? k : k + 1],
+            u = Math.min(0.98, Math.max(0.02, p[3])),
+            v = Math.min(0.98, Math.max(0.02, p[4])),
+            w = p[5];
+          P.push(p[0], p[1], p[2] * f);
+          N.push(nx, ny, nz);
+          U.push((i0 + u) / 4, 1 - (i1 + v) / 4);
+          C.push(r, g, bl);
+          J.push(w[0], w[2] || 0, 0, 0);
+          W.push(w[1], 1 - w[1], 0, 0);
+        }
     }
     // столбик из прямоугольных колец со скошенными углами: [y, полуширина, полуглубина, x, z, вес]
     tube(rings, o) {
@@ -26183,7 +26384,7 @@ setTimeout(function(){$('#boot').remove()},1500);
       if (R.done) a.push(i);
       return a;
     }, []);
-  function tickRooms(dt) {
+  function tickRooms(dt, all) {
     scanT -= dt;
     if (scanT <= 0) {
       scanT = 0.3;
@@ -26197,13 +26398,14 @@ setTimeout(function(){$('#boot').remove()},1500);
         }
       queue.sort((a, b) => b[0] - a[0]);
     }
+    if (!queue.length || (!all && !window.__turn())) return;
     const n = queue.pop();
-    if (n && !n[1].done) build(n[1]);
+    if (!n[1].done) build(n[1]);
   }
   window.__buildRoomsNear = () => {
     scanT = 0;
-    tickRooms(1);
-    while (queue.length) tickRooms(0);
+    tickRooms(1, true);
+    while (queue.length) tickRooms(0, true);
   };
 
   // ================= СКЛЕЙКА МЕБЕЛИ: сотни предметов — несколько команд отрисовки =================
@@ -26353,11 +26555,11 @@ setTimeout(function(){$('#boot').remove()},1500);
         }
       });
     }
-    let work = Math.max(2, Math.ceil(dt * 120)); // при низком fps собираем больше за кадр
     cells.forEach(c => {
       const d = Math.hypot(c.x - p.x, c.z - p.z) - c.S * 0.6,
         on = d < (c.inn ? Q.inside : Q.far * 0.36) && Math.abs(c.y - p.y) < 34;
-      if (on && c.dirty && work-- > 0) rebuild(c);
+      // уже видимый кусок (подняли стул) обновляем сразу, новый ждёт своей очереди
+      if (on && c.dirty && (c.meshes.length || window.__turn('мебель'))) rebuild(c);
       c.meshes.forEach(m => {
         m.visible = on;
       });
@@ -31138,7 +31340,7 @@ setTimeout(function(){$('#boot').remove()},1500);
           b = [R, i];
         }
       });
-      if (b) populate(b[0], b[1]);
+      if (b) window.__turn() ? populate(b[0], b[1]) : (fT = 0); // кадр уже занят тяжёлой работой: попробуем в следующем
     }
   }
   let pT = 0;
@@ -44386,6 +44588,117 @@ window.NetTime = (function () {
     } finally {
       active = false;
     }
+  };
+})();
+</script>
+<script>
+// Дома хранятся кусками 24×24×24, чтобы взрыв пересобирал мало. Но рисовать их поштучно дорого: в мегаполисе это
+// больше половины всех команд. Участок 48×48 м, который несколько секунд никто не ломал, рисуется одним блоком на
+// всю высоту. Задели хоть кубик — блок убирается, и до починки снова видны обычные куски: они никуда не делись.
+(function () {
+  const REST = 1800, // сколько участок должен простоять целым, мс
+    tiles = new Map();
+  const tileOf = id => ((id & 255) >> 1) + (((id >> 8) & 255) >> 1) * 128;
+
+  function split(t) {
+    if (!t.blocks) return;
+    for (const m of t.blocks) {
+      scene.remove(m);
+      m.geometry.dispose();
+    }
+    t.blocks = null;
+    for (const id of t.ids) for (const m of chunkMeshes.get(id) || []) m.visible = true;
+  }
+  const base = rebuildChunk;
+  rebuildChunk = function (id) {
+    if (id < 0) return base(id);
+    const key = tileOf(id);
+    let t = tiles.get(key);
+    if (!t) tiles.set(key, (t = { ids: new Set(), at: 0, blocks: null, x: (((id & 255) >> 1) + 0.5) * CHUNK * 2 - CO, z: (((id >> 8) & 255) >> 1) * CHUNK * 2 + CHUNK - CO }));
+    split(t);
+    t.at = performance.now();
+    base(id);
+    if (chunkMeshes.has(id)) t.ids.add(id);
+    else t.ids.delete(id);
+  };
+
+  function join(list, box) {
+    let nv = 0,
+      ni = 0;
+    for (const m of list) {
+      nv += m.geometry.attributes.position.count;
+      ni += m.geometry.index.count;
+    }
+    const P = new Float32Array(nv * 3),
+      N = new Int8Array(nv * 4),
+      D = new Uint8Array(nv * 4),
+      I = new Uint32Array(ni);
+    let v = 0,
+      k = 0;
+    for (const { geometry: g } of list) {
+      P.set(g.attributes.position.array, v * 3);
+      N.set(g.attributes.normal.array, v * 4);
+      D.set(g.attributes.aData.array, v * 4);
+      const ix = g.index.array;
+      for (let i = 0; i < ix.length; i++) I[k + i] = ix[i] + v;
+      v += g.attributes.position.count;
+      k += ix.length;
+    }
+    const G = new THREE.BufferGeometry();
+    G.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    G.setAttribute('normal', new THREE.BufferAttribute(N, 4, true));
+    G.setAttribute('aData', new THREE.BufferAttribute(D, 4));
+    G.setIndex(new THREE.BufferAttribute(I, 1));
+    G.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const M = new THREE.Mesh(G, list[0].material);
+    M.castShadow = list[0].castShadow;
+    M.receiveShadow = true;
+    M.matrixAutoUpdate = false;
+    M.name = 'дома';
+    return M;
+  }
+  function merge(t) {
+    const by = new Map(),
+      box = new THREE.Box3(),
+      a = new THREE.Vector3();
+    for (const id of t.ids) {
+      const x = (id & 255) * CHUNK - CO,
+        y = (id >> 16) * CHUNK,
+        z = ((id >> 8) & 255) * CHUNK - CO;
+      box.expandByPoint(a.set(x, y, z)).expandByPoint(a.set(x + CHUNK, y + CHUNK, z + CHUNK));
+      for (const m of chunkMeshes.get(id) || []) {
+        if (!by.has(m.material)) by.set(m.material, []);
+        by.get(m.material).push(m);
+      }
+    }
+    t.blocks = [];
+    for (const list of by.values()) {
+      if (list.length < 2) continue;
+      const M = join(list, box);
+      list.forEach(m => (m.visible = false));
+      scene.add(M);
+      t.blocks.push(M);
+    }
+  }
+  let wait = 0;
+  onTick('дома', dt => {
+    if (window.__noTiles || (wait -= dt) > 0) return;
+    const now = performance.now(),
+      p = camera.position;
+    let best = null,
+      bd = window.__Q.far + 60;
+    for (const t of tiles.values()) {
+      if (t.blocks || now - t.at < REST || t.ids.size < 2) continue;
+      const d = Math.hypot(t.x - p.x, t.z - p.z);
+      if (d < bd) (bd = d), (best = t);
+    }
+    if (!best) wait = 0.3;
+    else if (window.__turn('дома')) merge(best);
+  });
+  window.__tiles = {
+    all: tiles,
+    split: () => tiles.forEach(split),
+    merged: () => [...tiles.values()].filter(t => t.blocks).length,
   };
 })();
 </script>
@@ -67648,20 +67961,27 @@ window.NetTime = (function () {
     const n = E.cyl * Math.max(2, Math.ceil((hz * 0.7) / E.cyl)),
       N = Math.round((n / hz) * SR),
       b = new Float32Array(N),
-      un = Array.from({ length: E.cyl }, () => [1 + rr(-E.un, E.un) * 0.8, rr(-E.un, E.un) * 0.16]);
+      un = Array.from({ length: E.cyl }, () => [1 + rr(-E.un, E.un) * 0.8, rr(-E.un, E.un) * 0.16]),
+      // хлопок у всех вспышек один, разная только сила и хрип: считаем его раз
+      len = Math.min(N, SR * 0.07),
+      hit = new Float32Array(Math.ceil(len)),
+      rasp = new Float32Array(Math.ceil(len));
+    for (let k = 0; k < len; k++) {
+      const t = k / SR,
+        up = Math.min(1, t * 1800);
+      let y = 0;
+      for (const [f, a] of E.ex) y += Math.sin(TAU * f * t) * a * Math.exp(-t * (28 + f * 0.09));
+      hit[k] = y * up;
+      rasp[k] = E.rasp * 1.5 * Math.exp(-t * 130) * up;
+    }
     for (let i = 0; i < n; i++) {
       const [amp, late] = un[i % E.cyl],
         n0 = Math.round(((i + late) / n) * N),
-        A = amp * rr(0.95, 1.05),
-        L = Math.min(N, SR * 0.07);
+        A = amp * rr(0.95, 1.05);
       let l = 0;
-      for (let k = 0; k < L; k++) {
-        const t = k / SR;
-        let y = 0;
-        for (const [f, a] of E.ex) y += Math.sin(TAU * f * t) * a * Math.exp(-t * (28 + f * 0.09));
+      for (let k = 0; k < len; k++) {
         l += (Math.random() * 2 - 1 - l) * 0.35;
-        y += l * E.rasp * 1.5 * Math.exp(-t * 130);
-        b[(n0 + k + N) % N] += y * A * Math.min(1, t * 1800);
+        b[(n0 + k + N) % N] += (hit[k] + l * rasp[k]) * A;
       }
     }
     return done(b, 0.85, 1.1);
@@ -67684,6 +68004,34 @@ window.NetTime = (function () {
       return b;
     }
     return L[(Math.random() * L.length) | 0];
+  }
+  // Звуки собираются из формул при первой надобности, и первый взрыв от этого дёргал картинку. Готовим их заранее,
+  // по одному за раз, пока браузер не занят кадром
+  function warm() {
+    const c = C.c,
+      todo = Object.keys(S).flatMap(n => Array(n[0] === '_' ? 1 : VARS[n] || 3).fill(n)),
+      spaces = Object.keys(ROOM);
+    const idle = window.requestIdleCallback || (f => setTimeout(() => f({ timeRemaining: () => 8 }), 120));
+    window.__soundLeft = () => todo.length + spaces.length;
+    (function next() {
+      idle(
+        left => {
+          if (!C || C.c !== c) return;
+          if (spaces.length) {
+            const n = spaces.pop();
+            if (!irs.has(n)) irs.set(n, impulse(ROOM[n], n === 'out'));
+          } else
+            do {
+              const n = todo.pop();
+              if (!n) return;
+              const L = bank.get(n);
+              if (!L || L.length < (n[0] === '_' ? 1 : VARS[n] || 3)) sample(n);
+            } while (left.timeRemaining() > 4);
+          next();
+        },
+        { timeout: 400 },
+      );
+    })();
   }
   // эхо: улица отвечает стенами, комната коротко, тоннель долго
   const ROOM = { out: [0.9, 0.16, 2600, 0.1], room: [0.45, 0.07, 5200, 0.2], hall: [1.5, 0.3, 3600, 0.34], tunnel: [2.4, 0.55, 2100, 0.45] };
@@ -67734,6 +68082,7 @@ window.NetTime = (function () {
     bank.clear();
     loops.clear();
     env = '';
+    setTimeout(warm, 300);
     return true;
   }
   /** Общий вход для звуков мира: с эхом и сжатием */
@@ -68988,7 +69337,13 @@ body:has(#speedometer-box:not(.hidden)) #hud-bottom, body:has(#speedometer-box:n
 
 /* свои значки вместо эмодзи: сам знак спрятан в тексте нулевого размера */
 .ic { display: inline-block; width: 1.25em; height: 1.25em; margin: 0 .1em; vertical-align: -.28em; background: center / contain no-repeat; image-rendering: pixelated; font-style: normal; overflow: hidden; text-indent: 9em; white-space: nowrap; flex: none; }
-#cost-box { font: 500 12px/1.45 var(--text); opacity: .85; text-align: right; max-width: 260px; margin-top: 4px; }
+#cost-box, #cost-big { position: fixed; pointer-events: none; background: #0f141be6; color: #fff; }
+#cost-box { left: 16px; top: 96px; z-index: 61; max-width: 380px; padding: 8px 12px; font: 500 14px/1.45 var(--text); }
+#cost-big { left: 50%; top: 50%; z-index: 62; transform: translate(-50%, -50%); width: max-content; max-width: 94vw; padding: 18px 24px; font: 500 18px/1.45 var(--text); }
+#cost-big table { margin: 10px 0; border-spacing: 0; font-variant-numeric: tabular-nums; }
+#cost-big td { padding: 3px 0 3px 28px; text-align: right; }
+#cost-big td:first-child { padding-left: 0; text-align: left; }
+#cost-big tr:first-child td { opacity: .7; border-bottom: 1px solid #ffffff55; }
 
 /* бегунок для точных движений */
 #skill{position:fixed;left:50%;bottom:24%;transform:translateX(-50%);width:min(440px,80vw);padding:14px 18px 12px;background:#0f141bE6;border-left:4px solid #facc15;color:#fff;z-index:60;text-align:center;font-family:inherit}
